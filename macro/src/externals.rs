@@ -34,63 +34,52 @@ impl Parse for ExternalsInput {
     }
 }
 
-fn to_pascal_case(str: &str) -> String {
-    let mut result = String::with_capacity(str.len());
-    let mut str_iter = str.chars();
-    // Initial underscores
-    while let Some(current) = str_iter.next() {
-        if current != '_' {
-            result.push(current.to_ascii_uppercase().into());
-            break;
+fn to_snake_case(str: &str) -> String {
+    let mut result = String::with_capacity(str.len() * 2);
+    let mut curr_next = str.chars().zip(str.chars().skip(1).map(|x| Some(x)).chain(None.into_iter()));
+    while let Some((current, next)) = curr_next.next() {
+        let next_is_uppercase = if let Some(next) = next {
+            next.is_ascii_uppercase()
         } else {
-            result.push(current);
+            false
+        };
+        result.push(current.to_ascii_lowercase());
+        if(next_is_uppercase) {
+            result.push('_');
         }
-    }
-    // Rest
-    let mut last_underscore = false;
-    while let Some(current) = str_iter.next() {
-        if current == '_' {
-            last_underscore = true;
-            continue;
-        }
-
-        if last_underscore {
-            result.push(current.to_ascii_uppercase().into());
-            continue;
-        }
-        result.push(current);
     }
     result
 }
 
-pub fn expand_externals(mut input: ItemMod, attr: &ExternalsInput) -> syn::Result<ItemMod> {
-    let with_pascal_case = attr.values.iter().map(|x| (x.clone(), to_pascal_case(x)));
-    let variants: Vec<Variant> = with_pascal_case
-        .map(|(_name, pascal_case)| Variant {
-            attrs: vec![],
-            ident: Ident::new(&pascal_case, Span::call_site()),
-            fields: Fields::Unit,
-            discriminant: None,
-        })
-        .collect();
-    let token_enum: Item = Item::Enum(ItemEnum {
-        attrs: vec![],
-        vis: Visibility::Public(Token!(pub)(Span::call_site())),
-        enum_token: Default::default(),
-        ident: Ident::new(&"ExternalTokens", Span::call_site()),
-        generics: Default::default(),
-        brace_token: Default::default(),
-        variants: Punctuated::from_iter(variants),
-    });
-    let content = input
-        .content
-        .get_or_insert_with(|| (token::Brace::default(), Vec::new()));
-    content.1.push(token_enum);
-    let enum_impl: ItemImpl = parse_quote!({
-        impl ExternalTokens {
-            pub fn get_
-        }
-    });
-    content.1.push(Item::Impl(enum_impl));
-    Ok(input)
+pub fn expand_externals(mut item_mod: ItemMod, mut input: ItemEnum) -> syn::Result<ItemMod> {
+    let with_snake_case: Vec<String> = input.variants.iter().map(|x| to_snake_case(&x.ident.to_string())).collect();
+    
+    // let variants: Vec<Variant> = with_pascal_case
+    //     .map(|(_name, pascal_case)| Variant {
+    //         attrs: vec![],
+    //         ident: Ident::new(&pascal_case, Span::call_site()),
+    //         fields: Fields::Unit,
+    //         discriminant: None,
+    //     })
+    //     .collect();
+    // let token_enum: Item = Item::Enum(ItemEnum {
+    //     attrs: vec![],
+    //     vis: Visibility::Public(Token!(pub)(Span::call_site())),
+    //     enum_token: Default::default(),
+    //     ident: Ident::new(&"ExternalTokens", Span::call_site()),
+    //     generics: Default::default(),
+    //     brace_token: Default::default(),
+    //     variants: Punctuated::from_iter(variants),
+    // });
+    // let content = input
+    //     .content
+    //     .get_or_insert_with(|| (token::Brace::default(), Vec::new()));
+    // content.1.push(token_enum);
+    // let enum_impl: ItemImpl = parse_quote!({
+    //     impl ExternalTokens {
+    //         pub fn get_
+    //     }
+    // });
+    // content.1.push(Item::Impl(enum_impl));
+    Ok(item_mod)
 }

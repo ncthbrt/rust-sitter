@@ -5,10 +5,7 @@ use syn::parse::{Parse, ParseBuffer, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::token::Token;
 use syn::Stmt::Expr;
-use syn::{
-    parse, parse2, parse_macro_input, parse_quote, Attribute, Error, ExprArray, ExprLit, Field,
-    ItemMod, Lit, LitStr, Token,
-};
+use syn::{parse, parse2, parse_macro_input, parse_quote, Attribute, Error, ExprArray, ExprLit, Field, ItemEnum, ItemMod, Lit, LitStr, Token};
 
 mod errors;
 mod expansion;
@@ -216,28 +213,6 @@ pub fn repeat(
     item
 }
 
-/// Indicates that a given token is obtained from the external scanner (scanner.c)
-/// Note that the external needs to have been registered in the list of "externals"
-/// by annotating the [`grammar`] with the [externals] attribute
-///
-/// This annotation takes a single symbol as an argument.
-///
-/// ## Example
-/// ```ignore
-/// #[rust_sitter::delimited(
-///     #[rust_sitter::external(grammar::externals::DisambiguateComma)]
-///     ()
-/// )]
-/// numbers: Vec<Number>
-/// ```
-#[proc_macro_attribute]
-pub fn external(
-    _attr: proc_macro::TokenStream,
-    item: proc_macro::TokenStream,
-) -> proc_macro::TokenStream {
-    item
-}
-
 /// Mark a module to be analyzed for a Rust Sitter grammar. Takes a single, unnamed argument, which
 /// specifies the name of the grammar. This name must be unique across all Rust Sitter grammars within
 /// a compilation unit.
@@ -257,24 +232,48 @@ pub fn grammar(
     proc_macro::TokenStream::from(expanded)
 }
 
-/// Takes in a list of string literals and creates an enumeration of externals from this list,
-/// as well as implementing several traits needed for this to work. This attribute should be
-/// be added to the same module as [grammar].
+/// Tree Sitter has support for an external scanner (written in c).
+/// A scanner produces custom tokens, called "externals" which can be
+/// used in leaf nodes.
+///
+/// Add the [externals] attribute to an enum to make use of tokens produced by this custom
+/// scanner. Externals can be used in leaf nodes, as seen in the example below.
+///
+///
+/// Note: It is very important that the order of the tokens in this enum match that of the order
+/// of the enum values in the custom scanner.
+///
+/// The last variant in an external enum should always be the "ErrorSentinel", which is used to communicate a parsing error in
+/// the external scanner.
+///
+/// This attribute should be added to the same module as [grammar].
+///
 /// ## Example
 /// ```ignore
-/// #[rust_sitter::grammar("my_language")]
-/// #[allow(dead_code)]
-/// #[rust_sitter::externals(["disambiuguate_comma", "block_comment"])
-/// mod grammar {
+/// struct TemplateArgs {
+///     #[rust_sitter::leaf(external = ExternalToken::TemplateStart)]
+///     _start_bracket: (),
+///     #[rust_sitter::repeat(non_empty = true)]
+///     args: Vec<TemplateArg>,
+///     #[rust_sitter::leaf(text = "1")]
+///     #[rust_sitter::leaf(external = ExternalToken::TemplateEnd)]
+///     _end_bracket: (),
+/// }
+///
+/// #[rust_sitter::externals]
+/// enum ExternalToken {
+///     TemplateStart,
+///     TemplateEnd,
+///     ErrorSentinel
 /// }
 /// ```
-#[proc_macro_attribute]
-pub fn externals(
-    _attr: proc_macro::TokenStream,
-    item: proc_macro::TokenStream,
-) -> proc_macro::TokenStream {
-    item
-}
+// #[proc_macro_derive()]
+// pub fn externals(
+//     _attr: proc_macro::TokenStream,
+//     input: proc_macro::TokenStream,
+// ) -> proc_macro::TokenStream {
+//     input
+// }
 
 #[cfg(test)]
 mod tests {

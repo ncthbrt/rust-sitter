@@ -1,5 +1,7 @@
 pub mod __private;
 
+use std::any::Any;
+use std::marker::PhantomData;
 use std::ops::Deref;
 
 pub use rust_sitter_macro::*;
@@ -9,6 +11,7 @@ pub use tree_sitter_runtime_standard as tree_sitter;
 
 #[cfg(feature = "tree-sitter-c2rust")]
 pub use tree_sitter_runtime_c2rust as tree_sitter;
+use tree_sitter_runtime_c2rust::Node;
 
 /// Defines the logic used to convert a node in a Tree Sitter tree to
 /// the corresponding Rust type.
@@ -142,6 +145,40 @@ impl<T: Extract<U>, U> Extract<Spanned<U>> for Spanned<T> {
         }
     }
 }
+
+/// Represents an external token matched by a custom [tree-sitter scanner](https://tree-sitter.github.io/tree-sitter/creating-parsers/4-external-scanners.html).
+/// Note that there can only be one external token type per grammar.
+pub trait ExternalTokenTag {
+    /// Returns the symbol that will be used in the output tree-sitter grammar.
+    fn get_token_name(&self) -> &'static str;
+
+    /// Returns the token based on the input symbol
+    fn from_token_name(symbol: &str) -> Self;
+
+    /// Returns the underlying tag based on the backing value
+    fn from_tag(tag: u8) -> Self;
+    /// Returns the backing value based on the token
+    fn to_tag(&self) -> u8;
+}
+
+
+pub trait WithExternalTokenTag<const TAG: u8, ET: ExternalTokenTag> {
+    const TAG: u8 = TAG;
+}
+
+
+
+
+
+//
+// impl<const TOKEN: u8, T: ExtractFromExternalToken<TOKEN, U>> Extract<U> for T {
+//     type LeafFn = T::LeafFn;
+//
+//     fn extract(node: Option<Node>, source: &[u8], last_idx: usize, leaf_fn: Option<&Self::LeafFn>) -> T {
+//         todo!()
+//     }
+// }
+
 
 pub mod errors {
     #[cfg(feature = "tree-sitter-standard")]
