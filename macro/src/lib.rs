@@ -1,8 +1,20 @@
+use proc_macro2::{Literal, Span, TokenStream, TokenTree};
 use quote::ToTokens;
-use syn::{parse_macro_input, ItemMod};
+use quote::__private::ext::RepIteratorExt;
+use syn::parse::{Parse, ParseBuffer, ParseStream};
+use syn::punctuated::Punctuated;
+use syn::token::Token;
+use syn::Stmt::Expr;
+use syn::{
+    parse, parse2, parse_macro_input, parse_quote, Attribute, Error, ExprArray, ExprLit, Field,
+    ItemMod, Lit, LitStr, Token,
+};
 
 mod errors;
 mod expansion;
+mod externals;
+
+use crate::externals::expand_externals;
 use expansion::*;
 
 #[proc_macro_attribute]
@@ -204,6 +216,28 @@ pub fn repeat(
     item
 }
 
+/// Indicates that a given token is obtained from the external scanner (scanner.c)
+/// Note that the external needs to have been registered in the list of "externals"
+/// by annotating the [`grammar`] with the [externals] attribute
+///
+/// This annotation takes a single symbol as an argument.
+///
+/// ## Example
+/// ```ignore
+/// #[rust_sitter::delimited(
+///     #[rust_sitter::external(grammar::externals::DisambiguateComma)]
+///     ()
+/// )]
+/// numbers: Vec<Number>
+/// ```
+#[proc_macro_attribute]
+pub fn external(
+    _attr: proc_macro::TokenStream,
+    item: proc_macro::TokenStream,
+) -> proc_macro::TokenStream {
+    item
+}
+
 /// Mark a module to be analyzed for a Rust Sitter grammar. Takes a single, unnamed argument, which
 /// specifies the name of the grammar. This name must be unique across all Rust Sitter grammars within
 /// a compilation unit.
@@ -212,15 +246,34 @@ pub fn grammar(
     attr: proc_macro::TokenStream,
     input: proc_macro::TokenStream,
 ) -> proc_macro::TokenStream {
-    let attr_tokens: proc_macro2::TokenStream = attr.into();
+    let attr_tokens: TokenStream = attr.into();
     let module: ItemMod = parse_macro_input!(input);
     let expanded = expand_grammar(syn::parse_quote! {
         #[rust_sitter::grammar[#attr_tokens]]
         #module
     })
     .map(ToTokens::into_token_stream)
-    .unwrap_or_else(syn::Error::into_compile_error);
+    .unwrap_or_else(Error::into_compile_error);
     proc_macro::TokenStream::from(expanded)
+}
+
+/// Takes in a list of string literals and creates an enumeration of externals from this list,
+/// as well as implementing several traits needed for this to work. This attribute should be
+/// be added to the same module as [grammar].
+/// ## Example
+/// ```ignore
+/// #[rust_sitter::grammar("my_language")]
+/// #[allow(dead_code)]
+/// #[rust_sitter::externals(["disambiuguate_comma", "block_comment"])
+/// mod grammar {
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn externals(
+    _attr: proc_macro::TokenStream,
+    item: proc_macro::TokenStream,
+) -> proc_macro::TokenStream {
+    item
 }
 
 #[cfg(test)]

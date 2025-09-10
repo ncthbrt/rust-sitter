@@ -58,20 +58,20 @@ fn convert_parse_error_to_diagnostics(
     }
 }
 
+#[rust_sitter::externals(["externals"])]
+pub mod test {}
+
 fn main() {
     let stdin = std::io::stdin();
-
     loop {
         print!("> ");
         std::io::stdout().flush().unwrap();
-
         let mut input = String::new();
         stdin.read_line(&mut input).unwrap();
         let input = input.trim();
         if input.is_empty() {
             break;
         }
-
         match arithmetic::grammar::parse(input) {
             Ok(expr) => println!("{expr:?}"),
             Err(errs) => {

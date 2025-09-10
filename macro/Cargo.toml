@@ -15,10 +15,10 @@ proc-macro = true
 path = "src/lib.rs"
 
 [dependencies]
-syn = { version = "2", features = [ "full", "extra-traits" ] }
+syn = { version = "2", features = ["full", "extra-traits"] }
 quote = "1"
 proc-macro2 = "1"
-rust-sitter-common = { version= "0.4.5", path = "../common" }
+rust-sitter-common = { version = "0.4.5", path = "../common" }
 
 [dev-dependencies]
 insta = "1.39"

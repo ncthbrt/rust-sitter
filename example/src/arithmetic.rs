@@ -1,4 +1,5 @@
 #[rust_sitter::grammar("arithmetic")]
+
 pub mod grammar {
     #[rust_sitter::language]
     #[derive(PartialEq, Eq, Debug)]

@@ -1,9 +1,8 @@
-use std::collections::HashSet;
-
 use crate::errors::IteratorExt as _;
 use proc_macro2::Span;
 use quote::{quote, ToTokens};
 use rust_sitter_common::*;
+use std::collections::HashSet;
 use syn::{parse::Parse, punctuated::Punctuated, *};
 
 fn is_sitter_attr(attr: &Attribute) -> bool {
@@ -35,7 +34,7 @@ fn gen_field(ident_str: String, leaf: Field) -> Expr {
     let leaf_attr = leaf
         .attrs
         .iter()
-        .find(|attr| attr.path() == &syn::parse_quote!(rust_sitter::leaf));
+        .find(|attr| attr.path() == &parse_quote!(rust_sitter::leaf));
 
     let leaf_params = leaf_attr.and_then(|a| {
         a.parse_args_with(Punctuated::<NameValueExpr, Token![,]>::parse_terminated)
@@ -56,12 +55,12 @@ fn gen_field(ident_str: String, leaf: Field) -> Expr {
             non_leaf.insert("Option");
             non_leaf.insert("Vec");
             let wrapped_leaf_type = wrap_leaf_type(&leaf_type, &non_leaf);
-            (wrapped_leaf_type, syn::parse_quote!(Some(&#closure)))
+            (wrapped_leaf_type, parse_quote!(Some(&#closure)))
         }
-        None => (leaf_type, syn::parse_quote!(None)),
+        None => (leaf_type, parse_quote!(None)),
     };
 
-    syn::parse_quote!({
+    parse_quote!({
         ::rust_sitter::__private::extract_field::<#leaf_type,_>(cursor, source, last_idx, #ident_str, #closure_expr)
     })
 }
@@ -94,9 +93,9 @@ fn gen_struct_or_variant(
                 let expr = if let Some(skip_attrs) = field
                     .attrs
                     .iter()
-                    .find(|attr| attr.path() == &syn::parse_quote!(rust_sitter::skip))
+                    .find(|attr| attr.path() == &parse_quote!(rust_sitter::skip))
                 {
-                    skip_attrs.parse_args::<syn::Expr>()?
+                    skip_attrs.parse_args::<Expr>()?
                 } else {
                     let ident_str = field
                         .ident
@@ -159,7 +158,7 @@ fn gen_struct_or_variant(
     };
 
     Ok(
-        syn::parse_quote!(::rust_sitter::__private::extract_struct_or_variant(node, move |cursor, last_idx| #construct_expr)),
+        parse_quote!(::rust_sitter::__private::extract_struct_or_variant(node, move |cursor, last_idx| #construct_expr)),
     )
 }
 
@@ -168,7 +167,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
         .attrs
         .iter()
         .find_map(|a| {
-            if a.path() == &syn::parse_quote!(rust_sitter::grammar) {
+            if a.path() == &parse_quote!(rust_sitter::grammar) {
                 let grammar_name_expr = a.parse_args_with(Expr::parse).ok();
                 if let Some(Expr::Lit(ExprLit {
                     attrs: _,
@@ -177,7 +176,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                 {
                     Some(Ok(s.value()))
                 } else {
-                    Some(Err(syn::Error::new(
+                    Some(Err(Error::new(
                         Span::call_site(),
                         "Expected a string literal grammar name",
                     )))
@@ -187,10 +186,10 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
             }
         })
         .transpose()?
-        .ok_or_else(|| syn::Error::new(Span::call_site(), "Each grammar must have a name"))?;
+        .ok_or_else(|| Error::new(Span::call_site(), "Each grammar must have a name"))?;
 
     let (brace, new_contents) = input.content.ok_or_else(|| {
-        syn::Error::new(
+        Error::new(
             Span::call_site(),
             "Expected the module to have inline contents (`mod my_module { .. }` syntax)",
         )
@@ -203,7 +202,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
             | Item::Struct(ItemStruct { ident, attrs, .. }) => {
                 if attrs
                     .iter()
-                    .any(|attr| attr.path() == &syn::parse_quote!(rust_sitter::language))
+                    .any(|attr| attr.path() == &parse_quote!(rust_sitter::language))
                 {
                     Some(ident.clone())
                 } else {
@@ -213,7 +212,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
             _ => None,
         })
         .ok_or_else(|| {
-            syn::Error::new(
+            Error::new(
                 Span::call_site(),
                 "Each parser must have the root type annotated with `#[rust_sitter::language]`",
             )
@@ -224,30 +223,30 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
         .cloned()
         .map(|c| match c {
             Item::Enum(mut e) => {
-                    let match_cases: Vec<Arm> = e.variants.iter().map(|v| {
-                        let variant_path = format!("{}_{}", e.ident, v.ident);
+                let match_cases: Vec<Arm> = e.variants.iter().map(|v| {
+                    let variant_path = format!("{}_{}", e.ident, v.ident);
 
-                        let extract_expr = gen_struct_or_variant(
-                            v.fields.clone(),
-                            Some(v.ident.clone()),
-                            e.ident.clone(),
-                            v.attrs.clone(),
-                        )?;
-                        Ok(syn::parse_quote! {
+                    let extract_expr = gen_struct_or_variant(
+                        v.fields.clone(),
+                        Some(v.ident.clone()),
+                        e.ident.clone(),
+                        v.attrs.clone(),
+                    )?;
+                    Ok(parse_quote! {
                             #variant_path => return #extract_expr
                         })
-                    }).sift::<Vec<Arm>>()?;
+                }).sift::<Vec<Arm>>()?;
 
-                    e.attrs.retain(|a| !is_sitter_attr(a));
-                    e.variants.iter_mut().for_each(|v| {
-                        v.attrs.retain(|a| !is_sitter_attr(a));
-                        v.fields.iter_mut().for_each(|f| {
-                            f.attrs.retain(|a| !is_sitter_attr(a));
-                        });
+                e.attrs.retain(|a| !is_sitter_attr(a));
+                e.variants.iter_mut().for_each(|v| {
+                    v.attrs.retain(|a| !is_sitter_attr(a));
+                    v.fields.iter_mut().for_each(|f| {
+                        f.attrs.retain(|a| !is_sitter_attr(a));
                     });
+                });
 
-                    let enum_name = &e.ident;
-                    let extract_impl: Item = syn::parse_quote! {
+                let enum_name = &e.ident;
+                let extract_impl: Item = parse_quote! {
                         impl ::rust_sitter::Extract<#enum_name> for #enum_name {
                             type LeafFn = ();
 
@@ -269,25 +268,25 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                             }
                         }
                     };
-                    Ok(vec![Item::Enum(e), extract_impl])
+                Ok(vec![Item::Enum(e), extract_impl])
             }
 
             Item::Struct(mut s) => {
-                    let struct_name = &s.ident;
-                    let extract_expr = gen_struct_or_variant(
-                        s.fields.clone(),
-                        None,
-                        s.ident.clone(),
-                        s.attrs.clone(),
-                    )?;
+                let struct_name = &s.ident;
+                let extract_expr = gen_struct_or_variant(
+                    s.fields.clone(),
+                    None,
+                    s.ident.clone(),
+                    s.attrs.clone(),
+                )?;
 
-                    s.attrs.retain(|a| !is_sitter_attr(a));
-                    s.fields.iter_mut().for_each(|f| {
-                        f.attrs.retain(|a| !is_sitter_attr(a));
-                    });
+                s.attrs.retain(|a| !is_sitter_attr(a));
+                s.fields.iter_mut().for_each(|f| {
+                    f.attrs.retain(|a| !is_sitter_attr(a));
+                });
 
 
-                    let extract_impl: Item = syn::parse_quote! {
+                let extract_impl: Item = parse_quote! {
                         impl ::rust_sitter::Extract<#struct_name> for #struct_name {
                             type LeafFn = ();
 
@@ -299,7 +298,7 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
                         }
                     };
 
-                    Ok(vec![Item::Struct(s), extract_impl])
+                Ok(vec![Item::Struct(s), extract_impl])
             }
 
             o => Ok(vec![o]),
@@ -308,20 +307,20 @@ pub fn expand_grammar(input: ItemMod) -> Result<ItemMod> {
 
     let tree_sitter_ident = Ident::new(&format!("tree_sitter_{grammar_name}"), Span::call_site());
 
-    transformed.push(syn::parse_quote! {
+    transformed.push(parse_quote! {
         extern "C" {
             fn #tree_sitter_ident() -> ::rust_sitter::tree_sitter::Language;
         }
     });
 
-    transformed.push(syn::parse_quote! {
+    transformed.push(parse_quote! {
         pub fn language() -> ::rust_sitter::tree_sitter::Language {
             unsafe { #tree_sitter_ident() }
         }
     });
 
     let root_type_docstr = format!("[`{root_type}`]");
-    transformed.push(syn::parse_quote! {
+    transformed.push(parse_quote! {
     /// Parse an input string according to the grammar. Returns either any parsing errors that happened, or a
     #[doc = #root_type_docstr]
     /// instance containing the parsed structured data.
