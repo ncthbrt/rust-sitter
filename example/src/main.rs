@@ -58,9 +58,6 @@ fn convert_parse_error_to_diagnostics(
     }
 }
 
-#[rust_sitter::externals(["externals"])]
-pub mod test {}
-
 fn main() {
     let stdin = std::io::stdin();
     loop {

@@ -147,38 +147,10 @@ impl<T: Extract<U>, U> Extract<Spanned<U>> for Spanned<T> {
 }
 
 /// Represents an external token matched by a custom [tree-sitter scanner](https://tree-sitter.github.io/tree-sitter/creating-parsers/4-external-scanners.html).
-/// Note that there can only be one external token type per grammar.
-pub trait ExternalTokenTag {
-    /// Returns the symbol that will be used in the output tree-sitter grammar.
-    fn get_token_name(&self) -> &'static str;
-
-    /// Returns the token based on the input symbol
-    fn from_token_name(symbol: &str) -> Self;
-
-    /// Returns the underlying tag based on the backing value
-    fn from_tag(tag: u8) -> Self;
-    /// Returns the backing value based on the token
-    fn to_tag(&self) -> u8;
+pub trait ExternalToken {
+    /// The name of the token as used in the generated tree sitter grammar.json file
+    const TOKEN_NAME: &'static str;
 }
-
-
-pub trait WithExternalTokenTag<const TAG: u8, ET: ExternalTokenTag> {
-    const TAG: u8 = TAG;
-}
-
-
-
-
-
-//
-// impl<const TOKEN: u8, T: ExtractFromExternalToken<TOKEN, U>> Extract<U> for T {
-//     type LeafFn = T::LeafFn;
-//
-//     fn extract(node: Option<Node>, source: &[u8], last_idx: usize, leaf_fn: Option<&Self::LeafFn>) -> T {
-//         todo!()
-//     }
-// }
-
 
 pub mod errors {
     #[cfg(feature = "tree-sitter-standard")]

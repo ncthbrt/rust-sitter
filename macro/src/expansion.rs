@@ -5,6 +5,43 @@ use rust_sitter_common::*;
 use std::collections::HashSet;
 use syn::{parse::Parse, punctuated::Punctuated, *};
 
+fn to_snake_case(str: &str) -> String {
+    let mut result = String::with_capacity(str.len() * 2);
+    let mut curr_next = str
+        .chars()
+        .zip(str.chars().skip(1).map(|x| Some(x)).chain(None.into_iter()));
+    while let Some((current, next)) = curr_next.next() {
+        let next_is_uppercase = if let Some(next) = next {
+            next.is_ascii_uppercase()
+        } else {
+            false
+        };
+        result.push(current.to_ascii_lowercase());
+        if (next_is_uppercase) {
+            result.push('_');
+        }
+    }
+    result
+}
+
+pub fn derive_external_token(target: &Item) -> ItemImpl {
+    match target {
+        Item::Struct(s) => {
+            let ident = s.ident;
+            let snake_case = to_snake_case(&ident.to_string());
+            let mut external_token_impl: ItemImpl = syn::parse_quote! {
+                impl ExternalToken for #ident {
+                    const TOKEN: &'static str = #snake_case;
+                }
+            };
+            external_token_impl
+        }
+        _ => {
+            compile_error!("Unsupported, please derive ExternalToken on a concrete type")
+        }
+    }
+}
+
 fn is_sitter_attr(attr: &Attribute) -> bool {
     attr.path()
         .segments

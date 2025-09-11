@@ -1,11 +1,14 @@
 use proc_macro2::{Literal, Span, TokenStream, TokenTree};
-use quote::ToTokens;
 use quote::__private::ext::RepIteratorExt;
+use quote::{quote_spanned, ToTokens};
 use syn::parse::{Parse, ParseBuffer, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::token::Token;
 use syn::Stmt::Expr;
-use syn::{parse, parse2, parse_macro_input, parse_quote, Attribute, Error, ExprArray, ExprLit, Field, ItemEnum, ItemMod, Lit, LitStr, Token};
+use syn::{
+    parse, parse2, parse_macro_input, parse_quote, parse_quote_spanned, Attribute, Error,
+    ExprArray, ExprLit, Field, Item, ItemEnum, ItemImpl, ItemMod, ItemType, Lit, LitStr, Token,
+};
 
 mod errors;
 mod expansion;
@@ -236,7 +239,62 @@ pub fn grammar(
 /// A scanner produces custom tokens, called "externals" which can be
 /// used in leaf nodes.
 ///
-/// Add the [externals] attribute to an enum to make use of tokens produced by this custom
+/// [derive!] the [ExternalToken] trait on a marker type to declare a token produced by this custom
+/// scanner. [ExternalToken] types can be used in leaf nodes, as seen in the example below.
+///
+/// However, in order for the generated parser to use this [ExternalToken], the token type also needs
+/// to be added to the [externals] list in the tree sitter [grammar] macro. When doing so, it is
+/// very important that the order of the tokens in this enum match that of the order
+/// of the enum values in the custom scanner.
+///
+/// ## Example
+/// ```ignore
+/// struct TemplateArg {
+///
+/// }
+/// struct TemplateArgs {
+///     #[rust_sitter::leaf(external = TemplateStart)]
+///     _start_bracket: (),
+///     #[rust_sitter::repeat(non_empty = true)]
+///     args: Vec<TemplateArg>,
+///     #[rust_sitter::leaf(text = "1")]
+///     #[rust_sitter::leaf(external = TemplateEnd)]
+///     _end_bracket: (),
+/// }
+///
+/// #[derive(ExternalToken)]
+/// struct TemplateStart;
+///
+/// #[derive(ExternalToken)]
+/// struct TemplateEnd;
+///
+///
+///
+/// #[rust_sitter::externals]
+/// enum MyExternalToken {
+///     TemplateStart(TemplateStart),
+///     TemplateEnd(TemplateEnd),
+///     ErrorSentinel
+/// }
+/// ```
+#[proc_macro_derive(ExternalToken)]
+pub fn external(item: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    let input: Item = parse_macro_input!(item);
+    let expanded = derive_external_token(&input);
+    proc_macro::TokenStream::from(
+        expanded
+            .into_token_stream()
+            .into_iter()
+            .map(ToTokens::into_token_stream)
+            .collect(),
+    )
+}
+
+/// Tree Sitter has support for an external scanner (written in c).
+/// A scanner produces custom tokens, called "externals" which can be
+/// used in leaf nodes.
+///
+/// Add the [external] attribute to an enum to make use of tokens produced by this custom
 /// scanner. Externals can be used in leaf nodes, as seen in the example below.
 ///
 ///
@@ -251,29 +309,29 @@ pub fn grammar(
 /// ## Example
 /// ```ignore
 /// struct TemplateArgs {
-///     #[rust_sitter::leaf(external = ExternalToken::TemplateStart)]
+///     #[rust_sitter::leaf(external = MyExternalToken::TemplateStart)]
 ///     _start_bracket: (),
 ///     #[rust_sitter::repeat(non_empty = true)]
 ///     args: Vec<TemplateArg>,
 ///     #[rust_sitter::leaf(text = "1")]
-///     #[rust_sitter::leaf(external = ExternalToken::TemplateEnd)]
+///     #[rust_sitter::leaf(external = MyExternalToken::TemplateEnd)]
 ///     _end_bracket: (),
 /// }
 ///
 /// #[rust_sitter::externals]
-/// enum ExternalToken {
+/// enum MyExternalToken {
 ///     TemplateStart,
 ///     TemplateEnd,
 ///     ErrorSentinel
 /// }
 /// ```
-// #[proc_macro_derive()]
-// pub fn externals(
-//     _attr: proc_macro::TokenStream,
-//     input: proc_macro::TokenStream,
-// ) -> proc_macro::TokenStream {
-//     input
-// }
+#[proc_macro_attribute]
+pub fn externals(
+    _attr: proc_macro::TokenStream,
+    item: proc_macro::TokenStream,
+) -> proc_macro::TokenStream {
+    item
+}
 
 #[cfg(test)]
 mod tests {

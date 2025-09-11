@@ -6,54 +6,13 @@ use syn::{
     Token, Variant, Visibility,
 };
 
-struct ExternalsInput {
-    pub values: Vec<String>,
-}
-
-impl Parse for ExternalsInput {
-    fn parse(input: ParseStream) -> syn::Result<Self> {
-        let arr: ExprArray = input.parse()?;
-        let mut result = Vec::new();
-        for elem in arr.elems {
-            match elem {
-                syn::Expr::Lit(ExprLit {
-                    attrs: _,
-                    lit: Lit::Str(str),
-                }) => {
-                    result.push(str.value());
-                }
-                _ => {
-                    return Err(Error::new(
-                        Span::call_site(),
-                        "Must be only string literals",
-                    ))?;
-                }
-            }
-        }
-        Ok(ExternalsInput { values: result })
-    }
-}
-
-fn to_snake_case(str: &str) -> String {
-    let mut result = String::with_capacity(str.len() * 2);
-    let mut curr_next = str.chars().zip(str.chars().skip(1).map(|x| Some(x)).chain(None.into_iter()));
-    while let Some((current, next)) = curr_next.next() {
-        let next_is_uppercase = if let Some(next) = next {
-            next.is_ascii_uppercase()
-        } else {
-            false
-        };
-        result.push(current.to_ascii_lowercase());
-        if(next_is_uppercase) {
-            result.push('_');
-        }
-    }
-    result
-}
-
 pub fn expand_externals(mut item_mod: ItemMod, mut input: ItemEnum) -> syn::Result<ItemMod> {
-    let with_snake_case: Vec<String> = input.variants.iter().map(|x| to_snake_case(&x.ident.to_string())).collect();
-    
+    let with_snake_case: Vec<String> = input
+        .variants
+        .iter()
+        .map(|x| to_snake_case(&x.ident.to_string()))
+        .collect();
+
     // let variants: Vec<Variant> = with_pascal_case
     //     .map(|(_name, pascal_case)| Variant {
     //         attrs: vec![],
