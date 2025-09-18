@@ -1,0 +1,15 @@
+[package]
+name = "rust-sitter-example-parsers"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+
+[dependencies]
+rust-sitter = { path = "../../runtime" }
+tree-sitter = { workspace = true }
+
+[build-dependencies]
+rust-sitter = { path = "../../runtime", features = ["grammar"] }
+rust-sitter-tool = { path = "../../tool" }
+rust-sitter-example-grammars = { path = "../example_grammars" }

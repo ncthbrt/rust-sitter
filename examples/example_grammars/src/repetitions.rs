@@ -1,45 +1,42 @@
-#[allow(dead_code)]
-pub mod grammar {
-    use rust_sitter::{Rule, Spanned};
-    #[derive(Debug, Rule)]
-    #[language]
-    #[extras(re(r"\s"))]
-    pub enum Repetitions {
-        List(NumberList),
-        ListRep1(NumberListRep1),
-        ListNoSep(NoSepNumberList),
-    }
-
-    #[derive(Debug, Rule)]
-    pub struct NumberList {
-        #[text("list")]
-        _list: (),
-        #[sep_by(",")]
-        #[leaf(Number)]
-        numbers: Spanned<Vec<Spanned<Option<i32>>>>,
-    }
-
-    #[derive(Debug, Rule)]
-    pub struct NumberListRep1 {
-        #[text("list1")]
-        _list: (),
-        #[repeat1]
-        #[leaf(Number)]
-        numbers: Spanned<Vec<Spanned<i32>>>,
-    }
-
-    #[derive(Debug, Rule)]
-    pub struct NoSepNumberList {
-        #[text("list2")]
-        _list: (),
-        #[leaf(Number)]
-        numbers: Spanned<Vec<Spanned<i32>>>,
-    }
-
-    #[derive(Debug, Rule)]
-    #[leaf(pattern(r"\d+"))]
-    pub struct Number;
+#![allow(dead_code)]
+use rust_sitter::{Language, Rule, Spanned};
+#[derive(Debug, Rule, Language)]
+#[language(extras = [re(r"\s")])]
+pub enum Repetitions {
+    List(NumberList),
+    ListRep1(NumberListRep1),
+    ListNoSep(NoSepNumberList),
 }
+
+#[derive(Debug, Rule)]
+pub struct NumberList {
+    #[text("list")]
+    _list: (),
+    #[sep_by(",")]
+    #[leaf(Number)]
+    numbers: Spanned<Vec<Spanned<Option<i32>>>>,
+}
+
+#[derive(Debug, Rule)]
+pub struct NumberListRep1 {
+    #[text("list1")]
+    _list: (),
+    #[repeat1]
+    #[leaf(Number)]
+    numbers: Spanned<Vec<Spanned<i32>>>,
+}
+
+#[derive(Debug, Rule)]
+pub struct NoSepNumberList {
+    #[text("list2")]
+    _list: (),
+    #[leaf(Number)]
+    numbers: Spanned<Vec<Spanned<i32>>>,
+}
+
+#[derive(Debug, Rule)]
+#[leaf(pattern(r"\d+"))]
+pub struct Number;
 
 // TODO: Currently not allowed, needs to be fixed.
 // pub mod grammar2 {
@@ -85,14 +82,12 @@ pub mod grammar {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use rust_sitter::Language;
+    use rust_sitter::language::Language;
+    use crate::repetitions::Repetitions;
 
     #[test]
     fn repetitions_grammar() {
-        insta::assert_debug_snapshot!(grammar::Repetitions::parse("list"));
-        insta::assert_debug_snapshot!(grammar::Repetitions::parse("list 1"));
-        insta::assert_debug_snapshot!(grammar::Repetitions::parse("list 1, 2"));
+        insta::assert_debug_snapshot!(Repetitions::get_grammar());
     }
 
     // #[test]

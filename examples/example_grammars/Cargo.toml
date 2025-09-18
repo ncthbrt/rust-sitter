@@ -1,18 +1,21 @@
 [package]
-name = "rust-sitter-example"
+name = "rust-sitter-example-grammars"
 version.workspace = true
 authors.workspace = true
-edition = "2021"
+edition.workspace = true
 publish = false
+
+[features]
+grammar = ["rust-sitter/grammar"]
+default = ["grammar"]
+
 
 [dependencies]
 env_logger = "0.11"
-rust-sitter = { path = "../runtime" }
+rust-sitter = { path = "../../runtime" }
 codemap = "0.1.3"
 codemap-diagnostic = "0.1.1"
 
-[build-dependencies]
-rust-sitter-tool = { path = "../tool" }
 
 [dev-dependencies]
 insta = "1.39"

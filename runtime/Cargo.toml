@@ -13,13 +13,15 @@ categories = ["development-tools"]
 [lib]
 path = "src/lib.rs"
 
+[features]
+default = ["grammar"]
+grammar = ["indexmap", "rust-sitter-macro/grammar", "indexmap", "indexmap/serde"]
+
 [dependencies]
 tree-sitter.workspace = true
 rust-sitter-macro = { path = "../macro" }
-rust-sitter-types = { path = "../types" }
+indexmap = { version = "2.11.1", optional = true, features = ["serde"] }
 log = "0.4"
-# This one could be optional.
-serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]

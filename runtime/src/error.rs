@@ -1,12 +1,12 @@
+use crate::{ExtractContext, Point, Position, extract::ExtractFieldIterator};
 use log::{debug, trace};
 use std::{collections::HashSet, ops::Range};
-
-use crate::{ExtractContext, Point, Position, extract::ExtractFieldIterator};
+use tree_sitter::Node;
 
 /// A high level parsing error with useful information extracted already.
 #[derive(Debug)]
 pub struct ParseError {
-    /// Position within the source code of the full node which failed to parse.
+    /// Position within the translation unit of the full node which failed to parse.
     /// This can be used in combination with `error_position` to indicate a greater context of where
     /// an error occurred.
     pub node_position: Position,
@@ -38,9 +38,9 @@ impl std::fmt::Display for ParseError {
         write!(
             f,
             "{}:{} to {}:{}, {}",
-            self.error_position.start.line,
+            self.error_position.start.row,
             self.error_position.start.column,
-            self.error_position.end.line,
+            self.error_position.end.row,
             self.error_position.end.column,
             self.reason
         )
@@ -52,9 +52,6 @@ impl std::fmt::Display for ParseErrorReason {
         match self {
             ParseErrorReason::Missing(kind) => write!(f, "missing {kind}"),
             ParseErrorReason::Error => f.write_str("parse error"),
-            // ParseErrorReason::FailedExtract { field } => {
-            //     write!(f, "failed extraction of field: {field}")
-            // }
             ParseErrorReason::Extract {
                 struct_name,
                 field_name,
@@ -72,7 +69,7 @@ impl std::fmt::Display for ParseErrorReason {
 /// A low level error which just wraps the error node and exposes many fields around it.
 #[derive(Debug)]
 pub struct NodeError<'a> {
-    node: tree_sitter::Node<'a>,
+    node: Node<'a>,
 }
 
 impl<'a> NodeError<'a> {
@@ -104,8 +101,8 @@ impl<'a> NodeError<'a> {
             //     debug!("shifting past extra: {}", c.node());
             // }
             // Use parent node for node_position and this node for error_position.
-            let mut node = self.node;
             let mut has_shifted = false;
+            let mut node = self.node.clone();
             while let Some(n) = node.prev_sibling() {
                 node = n;
                 if !has_shifted {
@@ -158,13 +155,13 @@ impl<'a> NodeError<'a> {
     pub fn point_range(&self) -> (Point, Point) {
         let start = self.node.start_position();
         let end = self.node.end_position();
-        (Point::from_tree_sitter(start), Point::from_tree_sitter(end))
+        (start.into(), end.into())
     }
 
     pub fn error_point_range(&self) -> (Point, Point) {
         let start = self.node.error_start_position().unwrap();
         let end = self.node.error_end_position().unwrap();
-        (Point::from_tree_sitter(start), Point::from_tree_sitter(end))
+        (start.into(), end.into())
     }
 
     pub fn first_error_point_range(&self) -> (Point, Point) {
@@ -173,7 +170,7 @@ impl<'a> NodeError<'a> {
             Some(c) => {
                 let start = c.start_position();
                 let end = c.end_position();
-                (Point::from_tree_sitter(start), Point::from_tree_sitter(end))
+                (start.into(), end.into())
             }
         }
     }
@@ -203,9 +200,11 @@ impl<'a> NodeError<'a> {
             //     Some(c) => (c, self.node.child(0).unwrap()),
             //     None => (self.node, self.node),
             // };
-            let node = match self.node.error_child(0) {
+            let node = self.node.to_owned();
+
+            let node = match node.error_child(0) {
                 Some(c) => c,
-                None => self.node,
+                None => node,
             };
 
             // Find the first context node type and compute reachable set.
@@ -279,95 +278,10 @@ impl Iterator for ErrorLookahead<'_> {
 }
 
 #[derive(Debug)]
-pub struct ExtractError<'a> {
-    inner: Vec<ExtractErrorInner<'a>>,
+pub struct ExtractError<'tree> {
+    inner: Vec<ExtractErrorInner<'tree>>,
 }
-
-#[derive(Debug)]
-struct ExtractErrorInner<'a> {
-    /// Span of the node which failed to extract.
-    position: crate::Position,
-    field_name: &'static str,
-    struct_name: &'static str,
-    node: Option<tree_sitter::Node<'a>>,
-    reason: ExtractErrorReason,
-}
-
-impl<'a> ExtractError<'a> {
-    pub(crate) fn empty() -> Self {
-        Self { inner: vec![] }
-    }
-
-    pub(crate) fn prop(self) -> Result<(), Self> {
-        if self.inner.is_empty() {
-            Ok(())
-        } else {
-            Err(self)
-        }
-    }
-
-    pub(crate) fn new(
-        struct_name: &'static str,
-        field_name: &'static str,
-        position: crate::Position,
-        reason: ExtractErrorReason,
-    ) -> Self {
-        Self {
-            inner: vec![ExtractErrorInner {
-                // TODO: Provide this where possible.
-                node: None,
-                position,
-                field_name,
-                struct_name,
-                reason,
-            }],
-        }
-    }
-
-    pub(crate) fn new_ctx(
-        ctx: &ExtractContext,
-        position: crate::Position,
-        reason: ExtractErrorReason,
-    ) -> Self {
-        Self::new(ctx.struct_name, ctx.field_name, position, reason)
-    }
-
-    pub(crate) fn merge(&mut self, err: ExtractError<'a>) {
-        self.inner.extend(err.inner);
-    }
-
-    pub(crate) fn type_conversion(
-        ctx: &ExtractContext,
-        n: tree_sitter::Node<'_>,
-        e: impl std::error::Error + Send + Sync + 'static,
-    ) -> Self {
-        let position = crate::Position::from_node(n);
-        Self::new(
-            ctx.struct_name,
-            ctx.field_name,
-            position,
-            ExtractErrorReason::TypeConversion(Box::new(e)),
-        )
-    }
-
-    pub(crate) fn field_extraction(
-        ctx: &ExtractFieldIterator<'_, '_>,
-        msg: impl Into<String>,
-    ) -> Self {
-        let msg = msg.into();
-        log::error!(
-            "field_extraction error: {}::{}, msg={}",
-            ctx.struct_name, ctx.field_name, msg
-        );
-        let position = ctx.position();
-        Self::new(
-            ctx.struct_name,
-            ctx.field_name,
-            position,
-            ExtractErrorReason::FieldExtraction { message: msg },
-        )
-    }
-
+impl<'tree> ExtractError<'tree> {
     #[allow(dead_code)]
     pub(crate) fn accumulate_parse_errors(self, errors: &mut Vec<ParseError>) {
         for inner in self.inner {
@@ -384,23 +298,111 @@ impl<'a> ExtractError<'a> {
             errors.push(err);
         }
     }
+}
+
+#[derive(Debug)]
+struct ExtractErrorInner<'tree> {
+    /// Span of the node which failed to extract.
+    position: Position,
+    field_name: &'static str,
+    struct_name: &'static str,
+    node: Option<Node<'tree>>,
+    reason: ExtractErrorReason,
+}
+
+impl<'a> ExtractError<'a> {
+    pub fn empty() -> Self {
+        Self { inner: vec![] }
+    }
+
+    pub(crate) fn prop(self) -> Result<(), Self> {
+        if self.inner.is_empty() {
+            Ok(())
+        } else {
+            Err(self)
+        }
+    }
+
+    pub(crate) fn new(
+        struct_name: &'static str,
+        field_name: &'static str,
+        position: Position,
+        reason: ExtractErrorReason,
+    ) -> Self {
+        Self {
+            inner: vec![ExtractErrorInner {
+                // TODO: Provide this where possible.
+                node: None,
+                position,
+                field_name,
+                struct_name,
+                reason,
+            }],
+        }
+    }
+
+    pub(crate) fn new_ctx(
+        ctx: &ExtractContext,
+        position: Position,
+        reason: ExtractErrorReason,
+    ) -> Self {
+        Self::new(ctx.rule_name, ctx.field_name, position, reason)
+    }
+
+    pub(crate) fn merge(&mut self, err: ExtractError<'a>) {
+        self.inner.extend(err.inner);
+    }
+
+    pub(crate) fn type_conversion(
+        ctx: &ExtractContext,
+        n: Node<'_>,
+        e: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        let position = Position::from_node(n);
+        Self::new(
+            ctx.rule_name,
+            ctx.field_name,
+            position,
+            ExtractErrorReason::TypeConversion(Box::new(e)),
+        )
+    }
+
+    pub(crate) fn field_extraction(
+        ctx: &ExtractFieldIterator<'_, '_>,
+        msg: impl Into<String>,
+    ) -> Self {
+        let msg = msg.into();
+        log::error!(
+            "field_extraction error: {}::{}, msg={}",
+            ctx.struct_name,
+            ctx.field_name,
+            msg
+        );
+        let position = ctx.position();
+        Self::new(
+            ctx.struct_name,
+            ctx.field_name,
+            position,
+            ExtractErrorReason::FieldExtraction { message: msg },
+        )
+    }
 
     pub fn missing_node(ctx: &ExtractContext) -> Self {
-        let position = crate::Position {
+        let position = Position {
             // TODO: This should be fixed to actually have the full range from the outer node.
             bytes: ctx.last_idx..ctx.last_idx,
-            start: Point::from_tree_sitter(ctx.last_pt),
-            end: Point::from_tree_sitter(ctx.last_pt),
+            start: ctx.last_pt.into(),
+            end: ctx.last_pt.into(),
         };
         Self::new_ctx(ctx, position, ExtractErrorReason::MissingNode)
     }
 
     pub fn missing_enum(ctx: &ExtractContext) -> Self {
-        let position = crate::Position {
+        let position = Position {
             // TODO: This should be fixed to actually have the full range from the outer node.
             bytes: ctx.last_idx..ctx.last_idx,
-            start: Point::from_tree_sitter(ctx.last_pt),
-            end: Point::from_tree_sitter(ctx.last_pt),
+            start: ctx.last_pt.into(),
+            end: ctx.last_pt.into(),
         };
         Self::new_ctx(ctx, position, ExtractErrorReason::MissingEnum)
     }
@@ -411,6 +413,10 @@ impl<'a> ExtractError<'a> {
 
     pub fn reason(&self) -> &ExtractErrorReason {
         &self.inner[0].reason
+    }
+
+    pub fn nodes<B: FromIterator<Node<'a>>>(&self) -> B {
+        self.inner.iter().flat_map(|x| x.node.clone()).collect()
     }
 }
 
@@ -460,17 +466,17 @@ impl<'a> Iterator for ErrorIntoIter<'a> {
 }
 /// Given the root node of a Tree Sitter parsing result, accumulates all
 /// errors that were emitted.
-pub fn collect_parsing_errors(node: &tree_sitter::Node<'_>, errors: &mut Vec<ParseError>) {
+pub fn collect_parsing_errors(node: &Node<'_>, errors: &mut Vec<ParseError>) {
     collect_node_errors(*node, |err| errors.push(err.to_parse_error()));
 }
 
-pub fn collect_node_errors<'a, F>(node: tree_sitter::Node<'a>, mut f: F)
+pub fn collect_node_errors<'a, F>(node: Node<'a>, mut f: F)
 where
     F: FnMut(NodeError<'a>),
 {
     collect_node_errors_(node, &mut f);
     // I couldn't figure out how to get this to compile well.
-    fn collect_node_errors_<'a, F>(node: tree_sitter::Node<'a>, f: &mut F)
+    fn collect_node_errors_<'a, F>(node: Node<'a>, f: &mut F)
     where
         F: FnMut(NodeError<'a>),
     {

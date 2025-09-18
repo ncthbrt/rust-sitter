@@ -1,19 +1,18 @@
 // TODO: Switch on which version we are using specifically.
+
 const GENERATED_SEMANTIC_VERSION: Option<(u8, u8, u8)> = Some((0, 26, 0));
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use rust_sitter::language::Language;
 use tree_sitter_generate::generate_parser_for_grammar;
 
 /// Using the `cc` crate, generates and compiles a C parser with Tree Sitter
 /// for every Rust Sitter grammar found in the given module and recursive
 /// submodules.
-pub fn build_parser<P>(root_file: &P)
-where
-    P: AsRef<Path> + ?Sized,
-{
-    ParserBuilder::default().build(root_file);
+pub fn build_parser<L: Language>() {
+    ParserBuilder::default().build::<L>();
 }
 
 #[derive(Default)]
@@ -27,23 +26,13 @@ impl ParserBuilder {
         self
     }
 
-    pub fn build<P>(self, root_file: &P)
-    where
-        P: AsRef<Path> + ?Sized,
-    {
-        let root_file = syn_inline_mod::parse_and_inline_modules(root_file.as_ref());
-        match rust_sitter_common::expansion::generate_grammar(root_file.items) {
-            Err(e) => panic!("{e}"),
-            Ok(None) => {}
-            Ok(Some(grammar)) => {
-                let grammar = serde_json::to_value(grammar).unwrap();
-                // TODO: We want to generate better errors here as well. However, it isn't really
-                // possible to generate it until we can produce a full grammar, which we also can't do
-                // if we derive on Rule.
-                if let Err(e) = generate_parser(&grammar, self.output.as_deref()) {
-                    panic!("{e}");
-                }
-            }
+    pub fn build<Lang: Language>(self) {
+        let grammar = serde_json::to_value(Lang::get_grammar()).unwrap();
+        // TODO: We want to generate better errors here as well. However, it isn't really
+        // possible to generate it until we can produce a full grammar, which we also can't do
+        // if we derive on Rule.
+        if let Err(e) = generate_parser(&grammar, self.output.as_deref()) {
+            panic!("{e}");
         }
     }
 }
@@ -60,7 +49,7 @@ fn generate_parser(grammar: &serde_json::Value, out_dir: Option<&Path>) -> Resul
                 return Err(format!("generation error: {e}"));
             }
         };
-    let tempfile = tempfile::Builder::new()
+    let temp_file = tempfile::Builder::new()
         .prefix("grammar")
         .tempdir()
         .unwrap();
@@ -68,9 +57,9 @@ fn generate_parser(grammar: &serde_json::Value, out_dir: Option<&Path>) -> Resul
     let dir = if let Some(out) = out_dir {
         out
     } else {
-        tempfile.path()
+        temp_file.path()
     };
-    let _sysroot_dir = write_grammar_and_c_to_dir(&grammar_name, grammar, &grammar_c, dir);
+    let _sysroot_dir = write_grammar_and_c_to_dir(&grammar_name, grammar, &grammar_c, &dir);
     // Check if we have an additional output directory.
     if let Ok(output) = std::env::var("RUST_SITTER_PARSER_OUTPUT") {
         let output: &Path = output.as_ref();
@@ -85,8 +74,8 @@ fn generate_parser(grammar: &serde_json::Value, out_dir: Option<&Path>) -> Resul
         .flag_if_supported("-Wno-unused-but-set-variable")
         .flag_if_supported("-Wno-trigraphs")
         .flag_if_supported("-Wno-everything");
+    // c_config.link_lib_modifier()
     c_config.file(dir.join("parser.c"));
-
     c_config.compile(&grammar_name);
     Ok(())
 }
@@ -152,487 +141,383 @@ fn write_grammar_and_c_to_dir(
 
 #[cfg(test)]
 mod tests {
+    use std::io::Error;
     use syn::{ItemMod, parse_quote};
 
     use super::GENERATED_SEMANTIC_VERSION;
     // use rust_sitter_common::expansion::generate_grammar;
+    use rust_sitter::language::Language;
     use tree_sitter_generate::generate_parser_for_grammar;
-    fn generate_grammar(item: ItemMod) -> serde_json::Value {
-        let (_, items) = item.content.unwrap();
-        serde_json::to_value(
-            rust_sitter_common::expansion::generate_grammar(items)
-                .unwrap()
-                .unwrap(),
-        )
-        .unwrap()
+
+    mod enum_with_named_field_mod {
+
+        pub struct Lang {}
+
+        #[derive(rust_sitter::Rule, rust_sitter::Language)]
+        #[language(name = "test_lang")]
+        pub enum Expr {
+            Number(#[leaf(pattern(r"\d+"))] u32),
+            Neg {
+                #[leaf("!")]
+                _bang: (),
+                value: Box<Expr>,
+            },
+        }
+    }
+
+    mod enum_transformed_fields {
+        #[derive(rust_sitter::Rule, rust_sitter::Language)]
+        pub enum Expression {
+            Number(
+                #[leaf(pattern(r"\d+"))]
+                #[transform(|v: &str| v.parse::<i32>().unwrap())]
+                i32,
+            ),
+        }
+    }
+
+    mod recursive_enum {
+        #[derive(rust_sitter::Rule, rust_sitter::Language)]
+        pub enum Expression {
+            Number(#[leaf(pattern(r"\d+"))] i32),
+            Neg(#[leaf("-")] (), Box<Expression>),
+        }
     }
 
     #[test]
-    fn enum_with_named_field() {
-        let m = if let syn::Item::Mod(m) = parse_quote! {
-            mod grammar {
-                #[derive(rust_sitter::Rule)]
-                #[language]
-                pub enum Expr {
-                    Number(
-                            #[leaf(pattern(r"\d+"))]
-                            u32
-                    ),
-                    Neg {
-                        #[leaf("!")]
-                        _bang: (),
-                        value: Box<Expr>,
-                    }
-                }
-            }
-        } {
-            m
-        } else {
-            panic!()
-        };
-
-        let grammar = generate_grammar(m);
+    fn enum_with_named_field() -> Result<(), Error> {
+        let grammar = <enum_with_named_field_mod::Expr as Language>::get_grammar();
+        let grammar = &serde_json::to_string(&grammar)?;
         insta::assert_snapshot!(grammar);
-        generate_parser_for_grammar(&grammar.to_string(), GENERATED_SEMANTIC_VERSION).unwrap();
+
+        generate_parser_for_grammar(grammar, GENERATED_SEMANTIC_VERSION).unwrap();
+        Ok(())
     }
 
     #[test]
-    fn enum_transformed_fields() {
-        let m = if let syn::Item::Mod(m) = parse_quote! {
-            mod grammar {
-                #[derive(rust_sitter::Rule)]
-                #[language]
-                pub enum Expression {
-                    Number(
-                        #[leaf(pattern(r"\d+"))]
-                        #[transform(|v: &str| v.parse::<i32>().unwrap())]
-                        i32
-                    ),
-                }
-            }
-        } {
-            m
-        } else {
-            panic!()
-        };
-
-        let grammar = generate_grammar(m);
+    fn enum_transformed_fields() -> Result<(), Error> {
+        let grammar = <enum_transformed_fields::Expression as Language>::get_grammar();
+        let grammar = &serde_json::to_string(&grammar)?;
         insta::assert_snapshot!(grammar);
         generate_parser_for_grammar(&grammar.to_string(), GENERATED_SEMANTIC_VERSION).unwrap();
+        Ok(())
     }
 
     #[test]
-    fn enum_recursive() {
-        let m = if let syn::Item::Mod(m) = parse_quote! {
-            mod grammar {
-                #[derive(rust_sitter::Rule)]
-                #[language]
-                pub enum Expression {
-                    Number(
-                        #[leaf(pattern(r"\d+"))]
-                        i32
-                    ),
-                    Neg(
-                        #[leaf("-")]
-                        (),
-                        Box<Expression>
-                    ),
-                }
-            }
-        } {
-            m
-        } else {
-            panic!()
-        };
-
-        let grammar = generate_grammar(m);
+    fn enum_recursive() -> Result<(), Error> {
+        let grammar = <recursive_enum::Expression as Language>::get_grammar();
+        let grammar = &serde_json::to_string(&grammar)?;
         insta::assert_snapshot!(grammar);
         generate_parser_for_grammar(&grammar.to_string(), GENERATED_SEMANTIC_VERSION).unwrap();
+        Ok(())
+    }
+
+    mod enum_prec_left_grammar {
+        #[derive(rust_sitter::Rule, rust_sitter::Language)]
+        pub enum Expression {
+            Number(#[leaf(pattern(r"\d+"))] i32),
+            #[prec_left(1)]
+            Sub(Box<Expression>, #[leaf("-")] (), Box<Expression>),
+        }
     }
 
     #[test]
-    fn enum_prec_left() {
-        let m = if let syn::Item::Mod(m) = parse_quote! {
-            mod grammar {
-                #[derive(rust_sitter::Rule)]
-                #[language]
-                pub enum Expression {
-                    Number(
-                        #[leaf(pattern(r"\d+"))]
-                        i32
-                    ),
-                    #[prec_left(1)]
-                    Sub(
-                        Box<Expression>,
-                        #[leaf("-")]
-                        (),
-                        Box<Expression>
-                    ),
-                }
-            }
-        } {
-            m
-        } else {
-            panic!()
-        };
-
-        let grammar = generate_grammar(m);
+    fn enum_prec_left() -> Result<(), Error> {
+        let grammar = <enum_prec_left_grammar::Expression as Language>::get_grammar();
+        let grammar = &serde_json::to_string(&grammar)?;
         insta::assert_snapshot!(grammar);
         generate_parser_for_grammar(&grammar.to_string(), GENERATED_SEMANTIC_VERSION).unwrap();
+        Ok(())
+    }
+
+    mod enum_conflicts_prec_dynamic_grammar {
+        #[derive(rust_sitter::Rule, rust_sitter::Language)]
+        #[language(word = Identifier)]
+        pub struct Program(pub Vec<Statement>);
+
+        #[derive(rust_sitter::Rule)]
+        pub enum Statement {
+            ExpressionStatement(ExpressionStatement),
+            IfStatement(Box<IfStatement>),
+        }
+
+        #[derive(rust_sitter::Rule)]
+        pub enum Expression {
+            Identifier(Identifier),
+            Number(Number),
+            BinaryExpression(Box<BinaryExpression>),
+        }
+
+        #[derive(rust_sitter::Rule)]
+        #[prec_left(1)]
+        pub struct BinaryExpression {
+            pub expression: Expression,
+            pub binary_expression_inner: BinaryExpressionInner,
+            pub expression2: Expression,
+        }
+
+        #[derive(rust_sitter::Rule)]
+        pub enum BinaryExpressionInner {
+            String(#[leaf("+")] ()),
+            String2(#[leaf("-")] ()),
+            String3(#[leaf("*")] ()),
+            String4(#[leaf("/")] ()),
+        }
+
+        #[derive(rust_sitter::Rule)]
+        pub struct ExpressionStatement {
+            pub expression: Expression,
+            #[leaf(";")]
+            pub _semicolon: (),
+        }
+
+        #[derive(rust_sitter::Rule)]
+        #[prec_dynamic(1)]
+        pub struct IfStatement {
+            #[leaf("if")]
+            pub _if: (),
+            #[leaf("(")]
+            pub _lparen: (),
+            pub expression: Expression,
+            #[leaf(")")]
+            pub _rparen: (),
+            #[leaf("{")]
+            pub _lbrace: (),
+            pub statement: Statement,
+            #[leaf("}")]
+            pub _rbrace: (),
+            pub if_statement_inner: Option<IfStatementElse>,
+        }
+
+        #[derive(rust_sitter::Rule)]
+        pub struct IfStatementElse {
+            #[leaf("else")]
+            pub _else: (),
+            #[leaf("{")]
+            pub _lbrace: (),
+            pub statement: Statement,
+            #[leaf("}")]
+            pub _rbrace: (),
+        }
+
+        #[derive(rust_sitter::Rule)]
+        #[leaf(pattern("[a-zA-Z_][a-zA-Z0-9_]*"))]
+        pub struct Identifier;
+
+        #[derive(rust_sitter::Rule)]
+        pub struct Number(#[leaf(pattern("\\d+"))] ());
     }
 
     #[test]
-    fn enum_conflicts_prec_dynamic() {
-        let m = if let syn::Item::Mod(m) = parse_quote! {
-            mod grammar {
-                #[derive(rust_sitter::Rule)]
-                #[language]
-                #[word(Identifier)]
-                pub struct Program(pub Vec<Statement>);
-
-                #[derive(rust_sitter::Rule)]
-                pub enum Statement {
-                    ExpressionStatement(ExpressionStatement),
-                    IfStatement(Box<IfStatement>),
-                }
-
-                #[derive(rust_sitter::Rule)]
-                pub enum Expression {
-                    Identifier(Identifier),
-                    Number(Number),
-                    BinaryExpression(Box<BinaryExpression>),
-                }
-
-                #[derive(rust_sitter::Rule)]
-                #[prec_left(1)]
-                pub struct BinaryExpression {
-                    pub expression: Expression,
-                    pub binary_expression_inner: BinaryExpressionInner,
-                    pub expression2: Expression,
-                }
-
-                #[derive(rust_sitter::Rule)]
-                pub enum BinaryExpressionInner {
-                    String(#[leaf("+")] ()),
-                    String2(#[leaf("-")] ()),
-                    String3(#[leaf("*")] ()),
-                    String4(#[leaf("/")] ()),
-                }
-
-                #[derive(rust_sitter::Rule)]
-                pub struct ExpressionStatement {
-                    pub expression: Expression,
-                    #[leaf(";")]
-                    pub _semicolon: (),
-                }
-
-                #[derive(rust_sitter::Rule)]
-                #[prec_dynamic(1)]
-                pub struct IfStatement {
-                    #[leaf("if")]
-                    pub _if: (),
-                    #[leaf("(")]
-                    pub _lparen: (),
-                    pub expression: Expression,
-                    #[leaf(")")]
-                    pub _rparen: (),
-                    #[leaf("{")]
-                    pub _lbrace: (),
-                    pub statement: Statement,
-                    #[leaf("}")]
-                    pub _rbrace: (),
-                    pub if_statement_inner: Option<IfStatementElse>,
-                }
-
-                #[derive(rust_sitter::Rule)]
-                pub struct IfStatementElse {
-                    #[leaf("else")]
-                    pub _else: (),
-                    #[leaf("{")]
-                    pub _lbrace: (),
-                    pub statement: Statement,
-                    #[leaf("}")]
-                    pub _rbrace: (),
-                }
-
-                #[derive(rust_sitter::Rule)]
-                #[leaf(pattern("[a-zA-Z_][a-zA-Z0-9_]*"))]
-                pub struct Identifier;
-
-                #[derive(rust_sitter::Rule)]
-                pub struct Number(#[leaf(pattern("\\d+"))] ());
-            }
-        } {
-            m
-        } else {
-            panic!()
-        };
-
-        let grammar = generate_grammar(m);
+    fn enum_conflicts_prec_dynamic() -> Result<(), Error> {
+        let grammar = <enum_conflicts_prec_dynamic_grammar::Program as Language>::get_grammar();
+        let grammar = &serde_json::to_string(&grammar)?;
         insta::assert_snapshot!(grammar);
         generate_parser_for_grammar(&grammar.to_string(), GENERATED_SEMANTIC_VERSION).unwrap();
+        Ok(())
+    }
+
+    mod grammar_with_extras_grammar {
+        #[derive(rust_sitter::Rule, rust_sitter::Language)]
+        #[language(extras = [re(r"\s")])]
+        pub enum Expression {
+            Number(#[leaf(re(r"\d+"))] i32),
+        }
     }
 
     #[test]
-    fn grammar_with_extras() {
-        let m = if let syn::Item::Mod(m) = parse_quote! {
-            mod grammar {
-                #[derive(rust_sitter::Rule)]
-                #[language]
-                #[extras(
-                    re(r"\s")
-                )]
-                pub enum Expression {
-                    Number(
-                        #[leaf(re(r"\d+"))]
-                        i32
-                    ),
-                }
-            }
-        } {
-            m
-        } else {
-            panic!()
-        };
-
-        let grammar = generate_grammar(m);
+    fn grammar_with_extras() -> Result<(), Error> {
+        let grammar = <grammar_with_extras_grammar::Expression as Language>::get_grammar();
+        let grammar = &serde_json::to_string(&grammar)?;
         insta::assert_snapshot!(grammar);
         generate_parser_for_grammar(&grammar.to_string(), GENERATED_SEMANTIC_VERSION).unwrap();
+        Ok(())
+    }
+
+    mod unboxed_field_grammar {
+        #[derive(rust_sitter::Rule, rust_sitter::Language)]
+        pub struct Language {
+            e: Expression,
+        }
+
+        #[derive(rust_sitter::Rule)]
+        pub enum Expression {
+            Number(#[leaf(re(r"\d+"))] i32),
+        }
     }
 
     #[test]
     fn grammar_unboxed_field() {
-        let m = if let syn::Item::Mod(m) = parse_quote! {
-            mod grammar {
-                #[derive(rust_sitter::Rule)]
-                #[language]
-                pub struct Language {
-                    e: Expression,
-                }
-
-                #[derive(rust_sitter::Rule)]
-                pub enum Expression {
-                    Number(
-                        #[leaf(re(r"\d+"))]
-                        i32
-                    ),
-                }
-            }
-        } {
+        let m = if let syn::Item::Mod(m) = parse_quote! {} {
             m
         } else {
             panic!()
         };
 
-        let grammar = generate_grammar(m);
+        let grammar = unboxed_field_grammar::Language::get_grammar();
+        let grammar = serde_json::to_string(&grammar).unwrap();
         insta::assert_snapshot!(grammar);
         generate_parser_for_grammar(&grammar.to_string(), GENERATED_SEMANTIC_VERSION).unwrap();
+    }
+
+    pub mod repeat_grammar {
+        #[derive(rust_sitter::Rule, rust_sitter::Language)]
+        #[language(extras = [
+            re(r"\s")
+        ])]
+        pub struct NumberList {
+            #[sep_by(",")]
+            numbers: Vec<Number>,
+        }
+
+        #[derive(rust_sitter::Rule)]
+        pub struct Number {
+            #[leaf(re(r"\d+"))]
+            v: i32,
+        }
     }
 
     #[test]
     fn grammar_repeat() {
-        let m = if let syn::Item::Mod(m) = parse_quote! {
-            pub mod grammar {
-                #[derive(rust_sitter::Rule)]
-                #[language]
-                #[extras(
-                    re(r"\s")
-                )]
-                pub struct NumberList {
-                    #[sep_by(",")]
-                    numbers: Vec<Number>,
-                }
-
-                #[derive(Rule)]
-                pub struct Number {
-                    #[leaf(re(r"\d+"))]
-                    v: i32,
-                }
-            }
-        } {
-            m
-        } else {
-            panic!()
-        };
-
-        let grammar = generate_grammar(m);
+        let grammar = repeat_grammar::NumberList::get_grammar();
+        let grammar = serde_json::to_string(&grammar).unwrap();
         insta::assert_snapshot!(grammar);
         generate_parser_for_grammar(&grammar.to_string(), GENERATED_SEMANTIC_VERSION).unwrap();
+    }
+
+    mod repeat_no_delimiter_grammar {
+        #[derive(rust_sitter::Rule, rust_sitter::Language)]
+        #[language(extras = [
+            re(r"\s")
+        ])]
+        pub struct NumberList {
+            numbers: Vec<Number>,
+        }
+
+        #[derive(rust_sitter::Rule)]
+        pub struct Number {
+            #[leaf(re(r"\d+"))]
+            v: i32,
+        }
     }
 
     #[test]
     fn grammar_repeat_no_delimiter() {
-        let m = if let syn::Item::Mod(m) = parse_quote! {
-            pub mod grammar {
-                #[derive(rust_sitter::Rule)]
-                #[language]
-                #[extras(
-                    re(r"\s")
-                )]
-                pub struct NumberList {
-                    numbers: Vec<Number>,
-                }
-
-                #[derive(rust_sitter::Rule)]
-                pub struct Number {
-                    #[leaf(re(r"\d+"))]
-                    v: i32,
-                }
-            }
-        } {
-            m
-        } else {
-            panic!()
-        };
-
-        let grammar = generate_grammar(m);
+        let grammar = repeat_no_delimiter_grammar::NumberList::get_grammar();
+        let grammar = serde_json::to_string(&grammar).unwrap();
         insta::assert_snapshot!(grammar);
         generate_parser_for_grammar(&grammar.to_string(), GENERATED_SEMANTIC_VERSION).unwrap();
+    }
+
+    mod repeat1_grammar {
+        use rust_sitter::vec_1::Vec1;
+
+        #[derive(rust_sitter::Rule, rust_sitter::Language)]
+        #[language(extras = [
+            re(r"\s")
+        ])]
+        pub struct NumberList {
+            numbers: Vec1<(Number, #[text(",")]())>,
+        }
+
+        #[derive(rust_sitter::Rule)]
+        pub struct Number {
+            #[leaf(re(r"\d+"))]
+            v: i32,
+        }
     }
 
     #[test]
     fn grammar_repeat1() {
-        let m = if let syn::Item::Mod(m) = parse_quote! {
-            pub mod grammar {
-                #[derive(rust_sitter::Rule)]
-                #[language]
-                #[extras(
-                    re(r"\s")
-                )]
-                pub struct NumberList {
-                    #[repeat(non_empty = true)]
-                    #[delimited(",")]
-                    numbers: Vec<Number>,
-                }
-
-                #[derive(rust_sitter::Rule)]
-                pub struct Number {
-                    #[leaf(re(r"\d+"))]
-                    v: i32,
-                }
-            }
-        } {
-            m
-        } else {
-            panic!()
-        };
-
-        let grammar = generate_grammar(m);
+        let grammar = repeat1_grammar::NumberList::get_grammar();
+        let grammar = serde_json::to_string(&grammar).unwrap();
         insta::assert_snapshot!(grammar);
         generate_parser_for_grammar(&grammar.to_string(), GENERATED_SEMANTIC_VERSION).unwrap();
+    }
+
+    mod struct_optional_grammar {
+        #[derive(rust_sitter::Rule, rust_sitter::Language)]
+        pub struct Language {
+            #[leaf(re(r"\d+"))]
+            v: Option<i32>,
+            #[leaf(re(r" "))]
+            space: (),
+            t: Option<Number>,
+        }
+
+        #[derive(rust_sitter::Rule)]
+        pub struct Number {
+            #[leaf(re(r"\d+"))]
+            v: i32,
+        }
     }
 
     #[test]
     fn struct_optional() {
-        let m = if let syn::Item::Mod(m) = parse_quote! {
-            mod grammar {
-                #[derive(rust_sitter::Rule)]
-                #[language]
-                pub struct Language {
-                    #[leaf(re(r"\d+"))]
-                    v: Option<i32>,
-                    #[leaf(re(r" "))]
-                    space: (),
-                    t: Option<Number>,
-                }
-
-                #[derive(rust_sitter::Rule)]
-                pub struct Number {
-                    #[leaf(re(r"\d+"))]
-                    v: i32
-                }
-            }
-        } {
-            m
-        } else {
-            panic!()
-        };
-
-        let grammar = generate_grammar(m);
+        let grammar = struct_optional_grammar::Language::get_grammar();
+        let grammar = serde_json::to_string(&grammar).unwrap();
         insta::assert_snapshot!(grammar);
         generate_parser_for_grammar(&grammar.to_string(), GENERATED_SEMANTIC_VERSION).unwrap();
     }
 
+    mod enum_with_unnamed_vector_grammar {
+        #[derive(rust_sitter::Rule)]
+        pub struct Number {
+            #[leaf(re(r"\d+"))]
+            value: u32,
+        }
+
+        #[derive(rust_sitter::Rule, rust_sitter::Language)]
+        pub enum Expr {
+            Numbers(#[repeat1] Vec<Number>),
+        }
+    }
+
     #[test]
-    fn enum_with_unamed_vector() {
-        let m = if let syn::Item::Mod(m) = parse_quote! {
-            mod grammar {
-                #[derive(rust_sitter::Rule)]
-                pub struct Number {
-                        #[leaf(re(r"\d+"))]
-                        value: u32
-                }
-
-                #[derive(rust_sitter::Rule)]
-                #[language]
-                pub enum Expr {
-                    Numbers(
-                        #[repeat1]
-                        Vec<Number>
-                    )
-                }
-            }
-        } {
-            m
-        } else {
-            panic!()
-        };
-
-        let grammar = generate_grammar(m);
+    fn enum_with_unnamed_vector() {
+        let grammar = enum_with_unnamed_vector_grammar::Expr::get_grammar();
+        let grammar = serde_json::to_string(&grammar).unwrap();
         insta::assert_snapshot!(grammar);
         generate_parser_for_grammar(&grammar.to_string(), GENERATED_SEMANTIC_VERSION).unwrap();
+    }
+
+    mod spanned_in_vec_grammar {
+        use rust_sitter::Spanned;
+
+        #[derive(rust_sitter::Rule, rust_sitter::Language)]
+        #[language(extras = [
+            re(r"\s")
+        ])]
+        pub struct NumberList {
+            #[leaf(re(r"\d+"))]
+            numbers: Vec<Spanned<i32>>,
+        }
     }
 
     #[test]
     fn spanned_in_vec() {
-        let m = if let syn::Item::Mod(m) = parse_quote! {
-            mod grammar {
-                use rust_sitter::Spanned;
-
-                #[derive(rust_sitter::Rule)]
-                #[language]
-                #[extras(
-                    re(r"\s")
-                )]
-                pub struct NumberList {
-                    #[leaf(re(r"\d+"))]
-                    numbers: Vec<Spanned<i32>>,
-                }
-            }
-        } {
-            m
-        } else {
-            panic!()
-        };
-
-        let grammar = generate_grammar(m);
+        let grammar = spanned_in_vec_grammar::NumberList::get_grammar();
+        let grammar = serde_json::to_string(&grammar).unwrap();
         insta::assert_snapshot!(grammar);
         generate_parser_for_grammar(&grammar.to_string(), GENERATED_SEMANTIC_VERSION).unwrap();
     }
 
+    mod immediate_grammar {
+        #[derive(rust_sitter::Rule, rust_sitter::Language)]
+        #[language(extras = [
+            re(r"\s")
+        ])]
+        pub struct StringFragment {
+            #[prec(1)]
+            #[leaf(immediate(pattern(r#"[^"\\]+"#)))]
+            _a: (),
+        }
+    }
+
     #[test]
     fn immediate() {
-        let m = if let syn::Item::Mod(m) = parse_quote! {
-            mod grammar {
-                #[derive(rust_sitter::Rule)]
-                #[language]
-                #[extras(
-                    re(r"\s")
-                )]
-                pub struct StringFragment(
-                    #[immediate]
-                    #[prec(1)]
-                    #[leaf(pattern(r#"[^"\\]+"#))]
-                    ()
-                );
-            }
-        } {
-            m
-        } else {
-            panic!()
-        };
-
-        let grammar = generate_grammar(m);
+        let grammar = immediate_grammar::StringFragment::get_grammar();
+        let grammar = serde_json::to_string(&grammar).unwrap();
         insta::assert_snapshot!(grammar);
         generate_parser_for_grammar(&grammar.to_string(), GENERATED_SEMANTIC_VERSION).unwrap();
     }

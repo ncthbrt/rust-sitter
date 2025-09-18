@@ -1,19 +1,56 @@
 //! Grammar related functions.
+pub use indexmap::IndexMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::HashSet;
-
-use indexmap::IndexMap;
-use serde::{Deserialize, Serialize};
+use std::fmt::Display;
 
 // NOTE: This could be useful for generating the grammar in the first place instead of just
 // building json! values directly.
 
 /// Type for the JSON representation of a grammar, mostly copied from `tree_sitter_generate`.
-#[derive(Deserialize, Serialize)]
+#[derive(Serialize, Deserialize, Debug)]
 pub struct Grammar {
-    pub name: String,
-    pub word: Option<String>,
-    pub rules: IndexMap<String, RuleDef>,
+    #[serde(rename = "$schema")]
+    pub schema: &'static str,
+    pub name: Option<&'static str>,
+    pub word: Option<&'static str>,
+    pub rules: IndexMap<&'static str, RuleDef>,
     pub extras: Vec<RuleDef>,
+    pub conflicts: Vec<Vec<&'static str>>,
+    pub precedences: Vec<Vec<&'static str>>,
+    pub externals: Vec<RuleDef>,
+    pub inline: Vec<&'static str>,
+    pub supertypes: Vec<&'static str>,
+    pub reserved: IndexMap<&'static str, RuleDef>,
+}
+
+/// Needed for static grammars
+unsafe impl Sync for Grammar {}
+
+impl Grammar {
+    pub const SCHEMA: &'static str =
+        "https://tree-sitter.github.io/tree-sitter/assets/schemas/grammar.schema.json";
+    pub fn new() -> Grammar {
+        Grammar {
+            schema: Self::SCHEMA,
+            name: None,
+            word: None,
+            rules: Default::default(),
+            extras: Default::default(),
+            conflicts: vec![],
+            precedences: vec![],
+            externals: vec![],
+            inline: vec![],
+            supertypes: vec![],
+            reserved: Default::default(),
+        }
+    }
+}
+
+impl Default for Grammar {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -28,21 +65,21 @@ pub enum RuleDef {
     },
     BLANK,
     STRING {
-        value: String,
+        value: &'static str,
     },
     PATTERN {
-        value: String,
+        value: &'static str,
         #[serde(skip_serializing_if = "Option::is_none")]
         flags: Option<String>,
     },
     SYMBOL {
-        name: String,
+        name: &'static str,
     },
     CHOICE {
         members: Vec<RuleDef>,
     },
     FIELD {
-        name: String,
+        name: &'static str,
         content: Box<RuleDef>,
     },
     SEQ {
@@ -77,10 +114,12 @@ pub enum RuleDef {
         content: Box<RuleDef>,
     },
     RESERVED {
-        context_name: String,
+        context_name: &'static str,
         content: Box<RuleDef>,
     },
 }
+
+unsafe impl Sync for RuleDef {}
 
 impl RuleDef {
     pub fn is_symbol(&self) -> bool {
@@ -139,10 +178,10 @@ impl From<i32> for PrecedenceValue {
 
 impl Grammar {
     /// Starting from `rule_name`, find all symbols (named or anonymous) which can be reached.
-    pub fn reachable_set<'a>(&'a self, rule_name: &str) -> Option<HashSet<&'a str>> {
-        let mut set = HashSet::new();
+    pub fn reachable_set(&self, rule_name: &str) -> Option<HashSet<&str>> {
+        let mut set: HashSet<&str> = HashSet::new();
         let (name, rule) = self.rules.get_key_value(rule_name)?;
-        set.insert(name.as_str());
+        set.insert(name);
         self.compute_reachable(rule, &mut set)?;
         Some(set)
     }
@@ -164,12 +203,12 @@ impl Grammar {
             }
             RuleDef::BLANK => {}
             RuleDef::STRING { value } => {
-                set.insert(value.as_str());
+                set.insert(value);
             }
             RuleDef::PATTERN { value: _, flags: _ } => {}
             RuleDef::SYMBOL { name } => {
                 // Don't repeat if we have already seen it before.
-                if set.insert(name.as_str()) {
+                if set.insert(name) {
                     let rule = self.rules.get(name)?;
                     self.compute_reachable(rule, set)?;
                 }

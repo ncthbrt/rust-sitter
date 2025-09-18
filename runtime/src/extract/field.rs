@@ -1,6 +1,5 @@
 use crate::error::ExtractError;
 
-use super::Result;
 use log::{debug, trace};
 use tree_sitter::Node;
 
@@ -78,7 +77,7 @@ impl<'cursor, 'tree: 'cursor> ExtractFieldIterator<'cursor, 'tree> {
         self.current = NodeIterState::Complete;
     }
 
-    pub fn advance_state(&mut self) -> Result<'tree, ()> {
+    pub fn advance_state(&mut self) -> Result<(), ExtractError<'tree>> {
         if self.current == NodeIterState::Complete {
             debug!("advance_state: verifying completion");
             self.finalize()?;
@@ -255,13 +254,13 @@ impl<'cursor, 'tree: 'cursor> ExtractFieldIterator<'cursor, 'tree> {
         }
     }
 
-    pub fn next_node(&mut self) -> Result<'tree, Option<tree_sitter::Node<'tree>>> {
+    pub fn next_node(&mut self) -> Result<Option<Node<'tree>>, ExtractError<'tree>> {
         let node = self.current_node();
         self.advance_state()?;
         Ok(node)
     }
 
-    pub fn current_node(&self) -> Option<tree_sitter::Node<'tree>> {
+    pub fn current_node(&self) -> Option<Node<'tree>> {
         match self.current {
             NodeIterState::Node(n) => {
                 debug!("current_node: {:?}", n.map(|n| n.kind()));
@@ -277,7 +276,7 @@ impl<'cursor, 'tree: 'cursor> ExtractFieldIterator<'cursor, 'tree> {
         matches!(self.current, NodeIterState::Node(_))
     }
 
-    pub fn finalize(&self) -> Result<'tree, ()> {
+    pub fn finalize(&self) -> Result<(), ExtractError<'tree>> {
         let state = self.ctx.state;
         let expected = self.ctx.num_states + 1;
         if state != expected {
@@ -292,7 +291,7 @@ impl<'cursor, 'tree: 'cursor> ExtractFieldIterator<'cursor, 'tree> {
 
 // Some helpers.
 impl<'cursor, 'tree> ExtractFieldIterator<'cursor, 'tree> {
-    fn handle_optional_err<F>(&mut self, f: F) -> Result<'tree, ()>
+    fn handle_optional_err<F>(&mut self, f: F) -> Result<(), ExtractError<'tree>>
     where
         F: FnOnce() -> String,
     {
@@ -342,7 +341,7 @@ impl<'cursor, 'tree> ExtractFieldIterator<'cursor, 'tree> {
 
 #[derive(Default, Clone, Copy, PartialEq)]
 pub(crate) enum NodeIterState<'tree> {
-    Node(Option<tree_sitter::Node<'tree>>),
+    Node(Option<Node<'tree>>),
     #[default]
     Start,
     Complete,

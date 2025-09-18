@@ -192,6 +192,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "example_repl"
+version = "0.5.0"
+dependencies = [
+ "codemap",
+ "codemap-diagnostic",
+ "env_logger",
+ "rust-sitter",
+ "rust-sitter-example-grammars",
+ "rust-sitter-example-parsers",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -345,9 +357,9 @@ dependencies = [
 
 [[package]]
 name = "indexmap"
-version = "2.11.0"
+version = "2.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f2481980430f9f78649238835720ddccc57e52df14ffce1c6f37391d61b563e9"
+checksum = "206a8042aec68fa4a62e8d3f7aa4ceb508177d9324faf261e1959e495b7a1921"
 dependencies = [
  "equivalent",
  "hashbrown",
@@ -565,30 +577,17 @@ checksum = "caf4aa5b0f434c91fe5c7f1ecb6a5ece2130b02ad2a590589dda5146df959001"
 name = "rust-sitter"
 version = "0.5.0"
 dependencies = [
+ "indexmap",
  "insta",
  "log",
  "rust-sitter-macro",
- "rust-sitter-types",
  "serde",
- "serde_json",
  "tempfile",
  "tree-sitter",
 ]
 
 [[package]]
-name = "rust-sitter-common"
-version = "0.5.0"
-dependencies = [
- "itertools",
- "proc-macro2",
- "quote",
- "rust-sitter-types",
- "serde_json",
- "syn",
-]
-
-[[package]]
-name = "rust-sitter-example"
+name = "rust-sitter-example-grammars"
 version = "0.5.0"
 dependencies = [
  "codemap",
@@ -596,8 +595,17 @@ dependencies = [
  "env_logger",
  "insta",
  "rust-sitter",
- "rust-sitter-tool",
  "wasm-bindgen-test",
+]
+
+[[package]]
+name = "rust-sitter-example-parsers"
+version = "0.5.0"
+dependencies = [
+ "rust-sitter",
+ "rust-sitter-example-grammars",
+ "rust-sitter-tool",
+ "tree-sitter",
 ]
 
 [[package]]
@@ -605,10 +613,9 @@ name = "rust-sitter-macro"
 version = "0.5.0"
 dependencies = [
  "insta",
+ "itertools",
  "proc-macro2",
  "quote",
- "rust-sitter-common",
- "rust-sitter-types",
  "syn",
  "tempfile",
 ]
@@ -619,23 +626,12 @@ version = "0.5.0"
 dependencies = [
  "cc",
  "insta",
- "rust-sitter-common",
- "serde",
+ "rust-sitter",
  "serde_json",
  "syn",
- "syn-inline-mod",
  "tempfile",
  "tree-sitter",
  "tree-sitter-generate",
-]
-
-[[package]]
-name = "rust-sitter-types"
-version = "0.5.0"
-dependencies = [
- "indexmap",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -683,18 +679,28 @@ dependencies = [
 
 [[package]]
 name = "serde"
-version = "1.0.219"
+version = "1.0.221"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5f0e2c6ed6606019b4e29e69dbaba95b11854410e5347d525002456dbbb786b6"
+checksum = "341877e04a22458705eb4e131a1508483c877dca2792b3781d4e5d8a6019ec43"
+dependencies = [
+ "serde_core",
+ "serde_derive",
+]
+
+[[package]]
+name = "serde_core"
+version = "1.0.221"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c459bc0a14c840cb403fc14b148620de1e0778c96ecd6e0c8c3cacb6d8d00fe"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.219"
+version = "1.0.221"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b0276cf7f2c73365f7157c8123c21cd9a50fbbd844757af28ca1f5925fc2a00"
+checksum = "d6185cf75117e20e62b1ff867b9518577271e58abe0037c40bb4794969355ab0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -703,15 +709,16 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.143"
+version = "1.0.145"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d401abef1d108fbd9cbaebc3e46611f4b1021f714a0597a71f41ee463f5f4a5a"
+checksum = "402a6f66d8c709116cf22f558eab210f5a50187f702eb4d7e5ef38d9a7f1c79c"
 dependencies = [
  "indexmap",
  "itoa",
  "memchr",
  "ryu",
  "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -759,16 +766,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
-]
-
-[[package]]
-name = "syn-inline-mod"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2fa6dca1fdb7b2ed46dd534a326725419d4fb10f23d8c85a8b2860e5eb25d0f9"
-dependencies = [
- "proc-macro2",
- "syn",
 ]
 
 [[package]]

@@ -1,17 +1,21 @@
 [workspace]
 resolver = "2"
 members = [
-  "macro",
-  "runtime",
-  "tool",
-  "example",
-  "common", "types",
-]
+    "macro",
+    "runtime",
+    "tool",
+    "examples/example_grammars",
+    "examples/example_parsers"
+, "examples/example_repl"]
+
+
 [workspace.package]
 version = "0.5.0"
+edition = "2024"
 authors = [
-  "Jason Boatman",
-  "Shadaj Laddad <shadaj@users.noreply.github.com>"
+    "Natalie Cuthbert <natalie@cuthbert.co.za>",
+    "Jason Boatman",
+    "Shadaj Laddad <shadaj@users.noreply.github.com>"
 ]
 
 [workspace.dependencies]

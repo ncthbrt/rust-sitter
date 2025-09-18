@@ -1,10 +1,16 @@
 pub mod __private;
+
 pub mod error;
 pub mod extract;
-pub mod rule;
-pub use rust_sitter_types::grammar;
 
-pub use rule::Language;
+pub mod language;
+pub mod named_precedence;
+pub mod rule;
+
+/// Module to produce a tree sitter grammar file
+#[cfg(feature = "grammar")]
+pub mod grammar;
+pub mod vec_1;
 
 pub use extract::{Extract, ExtractContext, Extractor};
 use serde::{Deserialize, Serialize};
@@ -14,11 +20,14 @@ use std::ops::Deref;
 pub use rust_sitter_macro::*;
 pub use tree_sitter;
 
+use crate::error::ExtractError;
 use tree_sitter::Node;
 
 /// The result of a parse. Parses can return errors and potentially still produce a valid result
 /// partial result.
 pub struct ParseResult<T> {
+    /// The tree-sitter parse tree
+    pub tree: tree_sitter::Tree,
     /// The parse result, if it managed to get one. This can `Some` even if there are errors.
     pub result: Option<T>,
     /// All errors that were found during parsing.
@@ -51,7 +60,7 @@ pub struct NodeParseResult<'a, T> {
     pub errors: Vec<error::NodeError<'a>>,
 }
 
-/// A wrapper around a value that also contains the span of the value in the source.
+/// A wrapper around a value that also contains the span of the value in the translation unit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spanned<T> {
     /// The underlying parsed node.
@@ -68,6 +77,25 @@ impl<T> Deref for Spanned<T> {
     }
 }
 
+/// A position in a multi-line text document, in terms of rows and columns.
+///
+/// Rows and columns are zero-based.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+pub struct Point {
+    pub row: usize,
+    pub column: usize,
+}
+
+impl From<tree_sitter::Point> for Point {
+    fn from(value: tree_sitter::Point) -> Self {
+        Point {
+            column: value.column,
+            row: value.row,
+        }
+    }
+}
 /// Position in a file, used by errors and `Spanned`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Position {
@@ -86,8 +114,8 @@ impl Position {
 
     pub fn from_node(node: Node<'_>) -> Self {
         let bytes = node.byte_range();
-        let start = Point::from_tree_sitter(node.start_position());
-        let end = Point::from_tree_sitter(node.end_position());
+        let start = node.start_position().into();
+        let end = node.end_position().into();
         Self { bytes, start, end }
     }
 
@@ -113,54 +141,35 @@ impl Ord for Position {
     }
 }
 
-/// A line and column point in a source parse. These are 1 based to correspond with a text editor
-/// line and column. Note, this is a divergence from tree-sitter, which uses a zero-based `Point`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct Point {
-    pub line: usize,
-    pub column: usize,
-}
-
-impl Point {
-    pub(crate) fn from_tree_sitter(p: tree_sitter::Point) -> Self {
-        Self {
-            line: p.row + 1,
-            column: p.column + 1,
-        }
-    }
-}
-
-impl From<tree_sitter::Point> for Point {
-    fn from(value: tree_sitter::Point) -> Self {
-        Self::from_tree_sitter(value)
-    }
-}
-
-impl<T: Extract> Extract for Spanned<T> {
+impl<'tree, T: Extract<'tree, Output = T>> Extract<'tree> for Spanned<T> {
     type LeafFn = T::LeafFn;
     type Output = Spanned<T::Output>;
-    fn extract<'a, 'tree>(
+    fn extract(
         ctx: &mut ExtractContext,
-        node: Option<Node<'tree>>,
+        node: Option<Node>,
         source: &[u8],
         l: Self::LeafFn,
-    ) -> extract::Result<'tree, Self::Output> {
+    ) -> Result<Self::Output, ExtractError<'tree>> {
+        let extracted: Result<T, ExtractError<'tree>> = T::extract(ctx, node, source, l);
         Ok(Spanned {
-            value: T::extract(ctx, node, source, l)?,
+            value: extracted?,
             position: node.map(Position::from_node).unwrap_or_else(|| Position {
                 bytes: ctx.last_idx..ctx.last_idx,
-                start: Point::from_tree_sitter(ctx.last_pt),
-                end: Point::from_tree_sitter(ctx.last_pt),
+                start: ctx.last_pt.into(),
+                end: ctx.last_pt.into(),
             }),
         })
     }
 
-    fn extract_field<'cursor, 'tree>(
+    fn extract_field<'cursor>(
         ctx: &mut ExtractContext,
         it: &mut extract::ExtractFieldIterator<'cursor, 'tree>,
         source: &[u8],
         l: Self::LeafFn,
-    ) -> extract::Result<'tree, Self::Output> {
+    ) -> Result<Self::Output, ExtractError<'tree>>
+    where
+        'tree: 'cursor,
+    {
         let mut start = it.position();
         let value = T::extract_field(ctx, it, source, l)?;
         let end = it.final_position();

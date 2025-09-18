@@ -1,28 +1,30 @@
 use super::Node;
 pub mod field;
 pub use crate::error::ExtractError;
+use crate::grammar::RuleDef;
+use crate::rule::Rule;
 pub use field::{ExtractFieldContext, ExtractFieldIterator, ExtractFieldState};
 
-pub type Result<'a, T> = std::result::Result<T, ExtractError<'a>>;
-
 /// Structs which can perform extractions. This allows an extractor to carry additional state
-/// around the extraction (see for example, `WithLeafExtractor`).
-pub trait Extractor<E: Extract> {
-    fn do_extract<'tree>(
+/// around the extraction (see for example_grammars, `WithLeafExtractor`).
+pub trait Extractor<'tree, E: Extract<'tree>> {
+    fn do_extract(
         self,
         ctx: &mut ExtractContext,
-        node: Option<Node<'tree>>,
+        node: Option<Node>,
         source: &[u8],
         leaf_fn: E::LeafFn,
-    ) -> Result<'tree, E::Output>;
+    ) -> Result<E::Output, ExtractError<'tree>>;
 
-    fn do_extract_field<'cursor, 'tree>(
+    fn do_extract_field<'cursor>(
         self,
         ctx: &mut ExtractContext,
         it: &mut ExtractFieldIterator<'cursor, 'tree>,
         source: &[u8],
         leaf_fn: E::LeafFn,
-    ) -> Result<'tree, E::Output>;
+    ) -> Result<E::Output, ExtractError<'tree>>
+    where
+        'tree: 'cursor;
 
     fn map<F, O>(self, next: F) -> MapExtractor<E, Self, F>
     where
@@ -35,61 +37,96 @@ pub trait Extractor<E: Extract> {
 
 /// Defines the logic used to convert a node in a Tree Sitter tree to
 /// the corresponding Rust type.
-pub trait Extract: Sized {
+pub trait Extract<'tree>: Sized {
     type LeafFn;
     type Output;
-    fn extract<'tree>(
+    fn extract(
         ctx: &mut ExtractContext,
-        node: Option<Node<'tree>>,
+        node: Option<Node>,
         source: &[u8],
         leaf_fn: Self::LeafFn,
-    ) -> Result<'tree, Self::Output>;
+    ) -> Result<Self::Output, ExtractError<'tree>>;
 
-    fn extract_field<'cursor, 'tree>(
+    fn extract_field<'cursor>(
         ctx: &mut ExtractContext,
         it: &mut ExtractFieldIterator<'cursor, 'tree>,
         source: &[u8],
         leaf_fn: Self::LeafFn,
-    ) -> Result<'tree, Self::Output> {
+    ) -> Result<Self::Output, ExtractError<'tree>>
+    where
+        'tree: 'cursor,
+    {
         let node = it.next_node()?;
         Self::extract(ctx, node, source, leaf_fn)
     }
 }
 
 pub struct ExtractContext {
-    pub last_idx: usize,
-    pub last_pt: tree_sitter::Point,
-    pub field_name: &'static str,
-    pub struct_name: &'static str,
+    pub(crate) last_idx: usize,
+    pub(crate) last_pt: tree_sitter::Point,
+    pub(crate) field_name: &'static str,
+    pub(crate) rule_name: &'static str,
 }
 
 /// Default extractor which simply delegates to the `Extract` implementation.
 #[derive(Default)]
 pub struct BaseExtractor {}
 
-impl<E: Extract> Extractor<E> for BaseExtractor {
-    fn do_extract<'tree>(
+impl<'tree, E: Extract<'tree>> Extractor<'tree, E> for BaseExtractor {
+    fn do_extract(
         self,
         ctx: &mut ExtractContext,
-        node: Option<Node<'tree>>,
+        node: Option<Node>,
         source: &[u8],
         leaf_fn: E::LeafFn,
-    ) -> Result<'tree, E::Output> {
+    ) -> Result<E::Output, ExtractError<'tree>> {
         E::extract(ctx, node, source, leaf_fn)
     }
 
-    fn do_extract_field<'cursor, 'tree>(
+    fn do_extract_field<'cursor>(
         self,
         ctx: &mut ExtractContext,
         it: &mut ExtractFieldIterator<'cursor, 'tree>,
         source: &[u8],
         leaf_fn: E::LeafFn,
-    ) -> Result<'tree, E::Output> {
+    ) -> Result<E::Output, ExtractError<'tree>>
+    where
+        'tree: 'cursor,
+    {
         E::extract_field(ctx, it, source, leaf_fn)
     }
 }
 
-/// Transforms leaf nodes from one output type to another.
+impl<'tree, E: Extract<'tree, Output = E>> Extract<'tree> for Result<E, ExtractError<'tree>> {
+    type LeafFn = E::LeafFn;
+    type Output = Result<E, ExtractError<'tree>>;
+
+    fn extract(
+        ctx: &mut ExtractContext,
+        node: Option<Node>,
+        source: &[u8],
+        leaf_fn: Self::LeafFn,
+    ) -> Result<Self::Output, ExtractError<'tree>> {
+        match E::extract(ctx, node, source, leaf_fn) {
+            Ok(ok) => Ok(Ok(ok)),
+            Err(err) => Ok(Err(err)),
+        }
+    }
+
+    fn extract_field<'cursor>(
+        ctx: &mut ExtractContext,
+        it: &mut ExtractFieldIterator<'cursor, 'tree>,
+        source: &[u8],
+        leaf_fn: Self::LeafFn,
+    ) -> Result<Self::Output, ExtractError<'tree>>
+    where
+        'tree: 'cursor,
+    {
+        Ok(E::extract_field(ctx, it, source, leaf_fn))
+    }
+}
+
+/// Transforms leaf nodes from one Output type to another.
 pub struct MapExtractor<E, B, F> {
     _e: std::marker::PhantomData<E>,
     base: B,
@@ -106,30 +143,33 @@ impl<E, B, F> MapExtractor<E, B, F> {
     }
 }
 
-impl<B, E, F, O> Extractor<O> for MapExtractor<E, B, F>
+impl<'tree, B, E, F, O> Extractor<'tree, O> for MapExtractor<E, B, F>
 where
-    B: Extractor<E>,
-    E: Extract,
-    O: Extract<LeafFn = E::LeafFn>,
-    F: FnOnce(E::Output) -> O::Output,
+    B: Extractor<'tree, E>,
+    E: Extract<'tree>,
+    O: Extract<'tree, LeafFn = E::LeafFn>,
+    F: Fn(E::Output) -> O::Output,
 {
-    fn do_extract<'tree>(
+    fn do_extract(
         self,
         ctx: &mut ExtractContext,
-        node: Option<Node<'tree>>,
+        node: Option<Node>,
         source: &[u8],
         leaf_fn: O::LeafFn,
-    ) -> Result<'tree, O::Output> {
+    ) -> Result<O::Output, ExtractError<'tree>> {
         Ok((self.f)(self.base.do_extract(ctx, node, source, leaf_fn)?))
     }
 
-    fn do_extract_field<'cursor, 'tree>(
+    fn do_extract_field<'cursor>(
         self,
         ctx: &mut ExtractContext,
         it: &mut ExtractFieldIterator<'cursor, 'tree>,
         source: &[u8],
         leaf_fn: E::LeafFn,
-    ) -> Result<'tree, O::Output> {
+    ) -> Result<O::Output, ExtractError<'tree>>
+    where
+        'tree: 'cursor,
+    {
         todo!()
     }
 }
@@ -140,19 +180,19 @@ pub struct WithLeaf<L, F> {
     _f: std::marker::PhantomData<F>,
 }
 
-impl<L: 'static, F> Extract for WithLeaf<L, F>
+impl<'tree, L: 'static, F> Extract<'tree> for WithLeaf<L, F>
 where
     F: FnOnce(&str) -> L,
 {
     type LeafFn = F;
     type Output = L;
 
-    fn extract<'a, 'tree>(
+    fn extract(
         ctx: &mut ExtractContext,
-        node: Option<Node<'tree>>,
+        node: Option<Node>,
         source: &[u8],
         leaf_fn: Self::LeafFn,
-    ) -> Result<'tree, L> {
+    ) -> Result<Self::Output, ExtractError<'tree>> {
         let node = match node {
             Some(n) => n,
             None => return Err(ExtractError::missing_node(ctx)),
@@ -164,38 +204,41 @@ where
 
 // Common implementations for various types.
 
-impl Extract for () {
+impl<'tree> Extract<'tree> for () {
     type LeafFn = ();
     type Output = ();
-    fn extract<'a, 'tree>(
+    fn extract(
         _ctx: &mut ExtractContext,
-        _node: Option<Node<'tree>>,
+        _node: Option<Node>,
         _source: &[u8],
         _l: (),
-    ) -> Result<'tree, ()> {
+    ) -> Result<(), ExtractError<'tree>> {
         Ok(())
     }
 }
 
-impl<T: Extract> Extract for Option<T> {
+impl<'tree, T: Extract<'tree>> Extract<'tree> for Option<T> {
     type LeafFn = T::LeafFn;
     type Output = Option<T::Output>;
-    fn extract<'a, 'tree>(
+    fn extract(
         ctx: &mut ExtractContext,
-        node: Option<Node<'tree>>,
+        node: Option<Node>,
         source: &[u8],
         l: T::LeafFn,
-    ) -> Result<'tree, Option<T::Output>> {
+    ) -> Result<Option<T::Output>, ExtractError<'tree>> {
         node.map(|n| T::extract(ctx, Some(n), source, l))
             .transpose()
     }
 
-    fn extract_field<'cursor, 'tree>(
+    fn extract_field<'cursor>(
         ctx: &mut ExtractContext,
         it: &mut ExtractFieldIterator<'cursor, 'tree>,
         source: &[u8],
         l: T::LeafFn,
-    ) -> Result<'tree, Option<T::Output>> {
+    ) -> Result<Option<T::Output>, ExtractError<'tree>>
+    where
+        'tree: 'cursor,
+    {
         if it.current_node().is_some() {
             Ok(Some(T::extract_field(ctx, it, source, l)?))
         } else {
@@ -205,52 +248,58 @@ impl<T: Extract> Extract for Option<T> {
     }
 }
 
-impl<T: Extract> Extract for Box<T> {
+impl<'tree, T: Extract<'tree>> Extract<'tree> for Box<T> {
     type LeafFn = T::LeafFn;
     type Output = Box<T::Output>;
-    fn extract<'a, 'tree>(
+    fn extract(
         ctx: &mut ExtractContext,
-        node: Option<Node<'tree>>,
+        node: Option<Node>,
         source: &[u8],
         l: Self::LeafFn,
-    ) -> Result<'tree, Self::Output> {
+    ) -> Result<Self::Output, ExtractError<'tree>> {
         Ok(Box::new(T::extract(ctx, node, source, l)?))
     }
 
-    fn extract_field<'cursor, 'tree>(
+    fn extract_field<'cursor>(
         ctx: &mut ExtractContext,
         it: &mut ExtractFieldIterator<'cursor, 'tree>,
         source: &[u8],
         l: Self::LeafFn,
-    ) -> Result<'tree, Self::Output> {
+    ) -> Result<Self::Output, ExtractError<'tree>>
+    where
+        'tree: 'cursor,
+    {
         Ok(Box::new(T::extract_field(ctx, it, source, l)?))
     }
 }
 
-impl<T: Extract> Extract for Vec<T>
+impl<'tree, T: Extract<'tree>> Extract<'tree> for Vec<T>
 where
     T::LeafFn: Clone,
 {
     type LeafFn = T::LeafFn;
     type Output = Vec<T::Output>;
-    fn extract<'a, 'tree>(
+    fn extract(
         _ctx: &mut ExtractContext,
-        node: Option<Node<'tree>>,
+        node: Option<Node>,
         _source: &[u8],
         _l: Self::LeafFn,
-    ) -> Result<'tree, Self::Output> {
+    ) -> Result<Self::Output, ExtractError<'tree>> {
         match node {
             None => Ok(vec![]),
             _ => panic!("Cannot be implemented on Vec"),
         }
     }
 
-    fn extract_field<'cursor, 'tree>(
+    fn extract_field<'cursor>(
         ctx: &mut ExtractContext,
         it: &mut ExtractFieldIterator<'cursor, 'tree>,
         source: &[u8],
         leaf_fn: Self::LeafFn,
-    ) -> Result<'tree, Self::Output> {
+    ) -> Result<Self::Output, ExtractError<'tree>>
+    where
+        'tree: 'cursor,
+    {
         let mut out = vec![];
         let mut error = ExtractError::empty();
         while it.is_valid() {
@@ -272,15 +321,15 @@ where
 
 macro_rules! extract_from_str {
     ($t:ty) => {
-        impl Extract for $t {
+        impl<'tree> Extract<'tree> for $t {
             type LeafFn = ();
             type Output = $t;
-            fn extract<'tree>(
+            fn extract(
                 ctx: &mut ExtractContext,
-                node: Option<Node<'tree>>,
+                node: Option<Node>,
                 source: &[u8],
                 _l: (),
-            ) -> Result<'tree, Self> {
+            ) -> Result<Self, ExtractError<'tree>> {
                 let node = match node {
                     Some(n) => n,
                     None => {
@@ -313,22 +362,27 @@ extract_from_str!(String);
 
 macro_rules! extract_for_tuple {
     ($($t:ident),*) => {
-       impl<$($t: Extract<Output = $t>),*> Extract for ($($t),*)
+       impl<'tree, $($t: Extract<'tree, Output = $t>),*> Extract<'tree> for ($($t),*)
            where
-               $(<$t as Extract>::LeafFn: Default),*
+               $(<$t as Extract<'tree>>::LeafFn: Default),*
        {
            type LeafFn = ();
            type Output = Self;
-           fn extract<'tree>(
+           fn extract(
                _ctx: &mut ExtractContext,
-               _node: Option<Node<'tree>>,
+               _node: Option<Node>,
                _source: &[u8],
                _l: (),
-           ) -> Result<'tree, Self> {
+           ) -> Result<Self, ExtractError<'tree>> {
                panic!("Cannot be implemented on tuples")
            }
 
-           fn extract_field<'cursor, 'tree>(ctx: &mut ExtractContext, it: &mut ExtractFieldIterator<'cursor, 'tree>, source: &[u8], _l: ()) -> Result<'tree, Self> {
+           fn extract_field<'cursor>(
+               ctx: &mut ExtractContext,
+               it: &mut ExtractFieldIterator<'cursor, 'tree>,
+               source: &[u8], _l: ()
+           ) -> Result<Self, ExtractError<'tree>>
+                where 'tree: 'cursor {
                // NOTE: Nested tuples are not supported as it stands.
                log::debug!("extract_field on tuple");
                Ok((
@@ -337,9 +391,7 @@ macro_rules! extract_for_tuple {
                     ),*
                ))
            }
-
        }
-
     };
 }
 
@@ -350,6 +402,7 @@ extract_for_tuple!(T1, T2, T3, T4, T5);
 extract_for_tuple!(T1, T2, T3, T4, T5, T6);
 extract_for_tuple!(T1, T2, T3, T4, T5, T6, T7);
 extract_for_tuple!(T1, T2, T3, T4, T5, T6, T7, T8);
+
 // Good enough, can maybe generate all of these with a macro if we are clever enough.
 
 // Would like this to extract optionals specifically if they exist - probably means if a node is
