@@ -1,14 +1,18 @@
-use std::fmt::Debug;
 use crate::expansion::rule_def::LanguageParams;
-use crate::inputs::{LanguageExpr, RuleExpr, TsInput, sitter_attr_matches, NameValueExpr};
+use crate::inputs::{LanguageExpr, NameValueExpr, RuleExpr, TsInput, sitter_attr_matches};
 use itertools::Itertools;
 use proc_macro2::Ident;
 use quote::{ToTokens, quote};
+use std::fmt::Debug;
 use syn::parse::Parse;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
-use syn::{Attribute, Data, DeriveInput, Error, Expr, ExprArray, ExprLit, ImplItem, ItemImpl, Lit, LitInt, Meta, Path, PathArguments, PathSegment, Token, parse_quote, parse2, ExprMacro, Macro, parse_macro_input, MetaNameValue, ExprAssign};
 use syn::token::Token;
+use syn::{
+    Attribute, Data, DeriveInput, Error, Expr, ExprArray, ExprAssign, ExprLit, ExprMacro,
+    ExprMethodCall, ExprTuple, ImplItem, ItemImpl, Lit, LitInt, Macro, Meta, MetaNameValue, Path,
+    PathArguments, PathSegment, Token, parse_macro_input, parse_quote, parse2,
+};
 
 pub mod extract;
 pub mod rule_def;
@@ -193,7 +197,7 @@ pub fn expand_language(input: DeriveInput) -> syn::Result<proc_macro2::TokenStre
 
 #[derive(Debug)]
 pub struct LanguageDerive {
-    pub ident: syn::Ident,
+    pub ident: Ident,
     pub attrs: Vec<Attribute>,
     pub params: LanguageParams,
     pub data: Data,
@@ -241,52 +245,10 @@ pub struct RuleDerive {
     pub data: Data,
 }
 
-#[derive(Debug, Default)]
-pub enum RuleDeriveType {
-    #[default]
-    Named,
-    Inline,
-    External,
-}
-
-#[derive(Debug)]
-pub struct NamedRuleDerive {
-    pub derive: RuleDerive,
-    pub name: String,
-    pub derive_type: RuleDeriveType,
-    pub supertype: Option<Expr>,
-}
-
-impl NamedRuleDerive {
-    pub fn from_derive_input(d: &DeriveInput) -> syn::Result<Option<Self>> {
-        if d.attrs.iter().any(|a| {
-            let path = a.meta.path().get_ident().unwrap();
-
-            let Ok(list) = a.meta.require_list() else {
-                return false;
-            };
-            let Some(derives) = list
-                .parse_args_with(Punctuated::<Path, Token![,]>::parse_terminated)
-                .ok()
-            else {
-                // Should be infallible to parse derive tokens
-                return false;
-            };
-            derives
-                .iter()
-                .any(|p| p == &parse_quote!(rust_sitter::Rule) || p == &parse_quote!(Rule))
-        }) {
-            Ok(Some(Self::from_derive_input_known(d.clone())?))
-        } else {
-            Ok(None)
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub enum RuleMacroDef {
     Precedence {
-        value: Option<Expr>,
+        value: Expr,
         rule: Box<RuleMacroDef>,
     },
     PrecedenceLeft {
@@ -294,6 +256,10 @@ pub enum RuleMacroDef {
         rule: Box<RuleMacroDef>,
     },
     PrecedenceRight {
+        value: Option<Expr>,
+        rule: Box<RuleMacroDef>,
+    },
+    PrecedenceDynamic {
         value: Option<Expr>,
         rule: Box<RuleMacroDef>,
     },
@@ -310,150 +276,203 @@ pub enum RuleMacroDef {
     },
     Symbol(syn::ExprPath),
     Alias(syn::ExprPath, Expr),
-    Immediate(Expr),
-    Token(Expr),
+    Immediate(Box<RuleMacroDef>),
+    Token(Box<RuleMacroDef>),
+    Unit, // Terminates this rule macro def, deferring to the type of the item
 }
 
 impl RuleMacroDef {
-    pub fn new(attrs: &[Attribute]) -> syn::Result<Self> {
-        let rule = attrs
-            .iter()
-            .find(|attr| sitter_attr_matches(attr, "rule"))
-            .map(|x| x.parse_args_with(RuleExpr::parse))
-            .transpose()?;
+    fn parse_name_value(expr: &Punctuated<Expr, Token![,]>) -> syn::Result<Expr> {
+        let assign: ExprAssign = parse_quote!(#expr);
+        Ok(assign.right.as_ref().clone())
+    }
+    fn parse_rule(
+        path: &Path,
+        punctuated: &Punctuated<Expr, Token![,]>,
+    ) -> syn::Result<Option<RuleMacroDef>> {
+        let segments = path.segments.clone();
+        if segments.len() > 1 {
+            return Ok(None);
+        }
+        let fst_segment = segments.first().unwrap();
 
-        for attr in attrs.iter() {
-            fn parse_name_value(expr: &Punctuated<Expr, Token![,]>) -> syn::Result<Expr> {
-                let assign: ExprAssign = parse_quote!(#expr);
-                Ok(assign.right.as_ref().clone())
-            }
-            fn parse_expr_and_nested(path: &Path, args: &Punctuated<Box<Expr>, Token![,]>) -> syn::Result<(Expr, RuleMacroDef)> {
-                if args.len() != 2 {
-                    let path = path.segments.iter().map(|x| x.ident.to_string()).join("::");
-                    Err(Error::new(args.span(), format!("Expected attribute {} to have exactly two arguments", path)))
+        match fst_segment.ident.to_string().as_str() {
+            "text" => {
+                let arg = if punctuated.len() == 1 {
+                    Ok(punctuated.first().unwrap())
                 } else {
-                    let fst = args[0];
-                    let second = args[1];
-                    if let Expr::Call(call) = second.as_ref() {
-                        let func = &call.func;
-                        let path: Path = parse_quote!(#func);
-                        Ok((fst.as_ref().clone(), parse_rule(&path, call.args)?.unwrap()))
-                    } else if let Expr::Assign(assign) = second.as_ref() {
-                        let path: Path = parse_quote!(#assign.left);
-                        let mut punc: Punctuated<Box<Expr>, Token![,]> = Punctuated::new();
-                        punc.push(assign.right.clone());
-                        Ok((fst.as_ref().clone(), parse_rule(&path, &punc)?.unwrap()))
-                    } else {
-                        Err(Error::new(fst.span(), "Expected a call or named expression"))
-                    }
+                    Err(Error::new(
+                        punctuated.span(),
+                        "Expected string expression as only argument",
+                    ))
+                }?;
+                Ok(Some(RuleMacroDef::Text(arg.clone())))
+            }
+            "re" => {
+                let arg = if punctuated.len() == 1 {
+                    Ok(punctuated.first().unwrap())
+                } else {
+                    Err(Error::new(
+                        punctuated.span(),
+                        "Expected string expression as only argument",
+                    ))
+                }?;
+                Ok(Some(RuleMacroDef::Regex(arg.clone())))
+            }
+            "prec" => {
+                let arg = if punctuated.len() >= 1 {
+                    Ok(punctuated.first().unwrap())
+                } else {
+                    Err(Error::new(
+                        punctuated.span(),
+                        "Expected precedence expression as first argument",
+                    ))
+                }?;
+                let rule_macro_def = if punctuated.len() > 1 {
+                    let item = &punctuated[1];
+                    let (path, args) = RuleMacroDef::parse_func_call(item)?;
+                    Self::parse_rule(&path, &args)?.unwrap()
+                } else {
+                    RuleMacroDef::Unit
+                };
+                Ok(Some(RuleMacroDef::Precedence {
+                    value: arg.clone(),
+                    rule: rule_macro_def.into(),
+                }))
+            }
+            "prec_left" => {
+                let (value, rule) = Self::parse_directional_prec(punctuated)?;
+                Ok(Some(RuleMacroDef::PrecedenceLeft {
+                    value,
+                    rule: rule.into(),
+                }))
+            }
+            "prec_right" => {
+                let (value, rule) = Self::parse_directional_prec(punctuated)?;
+                Ok(Some(RuleMacroDef::PrecedenceRight {
+                    value,
+                    rule: rule.into(),
+                }))
+            }
+            "prec_dynamic" => {
+                let (value, rule) = Self::parse_directional_prec(punctuated)?;
+                Ok(Some(RuleMacroDef::PrecedenceDynamic {
+                    value,
+                    rule: rule.into(),
+                }))
+            }
+            "optional" => {
+                let rule = if punctuated.len() == 1 {
+                    let item = &punctuated[0];
+                    let (path, args) = Self::parse_func_call(item)?;
+                    Self::parse_rule(&path, &args)?.unwrap()
+                } else {
+                    RuleMacroDef::Unit
+                };
+                Ok(Some(RuleMacroDef::Optional(rule.into())))
+            }
+            "seq" => Ok(None),
+            "choice" => Ok(None),
+            "rule" => Ok(None),
+            "repeat" => {
+                let rule = if punctuated.len() == 1 {
+                    let item = &punctuated[0];
+                    let (path, args) = Self::parse_func_call(item)?;
+                    Self::parse_rule(&path, &args)?.unwrap()
+                } else {
+                    RuleMacroDef::Unit
+                };
+                Ok(Some(RuleMacroDef::Repeat(rule.into())))
+            }
+            "repeat1" => {
+                let rule = if punctuated.len() == 1 {
+                    let item = &punctuated[0];
+                    let (path, args) = Self::parse_func_call(item)?;
+                    Self::parse_rule(&path, &args)?.unwrap()
+                } else {
+                    RuleMacroDef::Unit
+                };
+                Ok(Some(RuleMacroDef::Repeat1(rule.into())))
+            }
+            "alias" => Ok(None),
+            "immediate" => {
+                let rule = if punctuated.len() == 1 {
+                    let item = &punctuated[0];
+                    let (path, args) = Self::parse_func_call(item)?;
+                    Self::parse_rule(&path, &args)?.unwrap()
+                } else {
+                    RuleMacroDef::Unit
+                };
+                Ok(Some(RuleMacroDef::Immediate(rule.into())))
+            }
+            "token" => {
+                let rule = if punctuated.len() == 1 {
+                    let item = &punctuated[0];
+                    let (path, args) = Self::parse_func_call(item)?;
+                    Self::parse_rule(&path, &args)?.unwrap()
+                } else {
+                    RuleMacroDef::Unit
+                };
+                Ok(Some(RuleMacroDef::Token(rule.into())))
+            }
+            "field" => Ok(None),
+            _ => Ok(None),
+        }
+    }
+
+    fn parse_func_call(func: &Expr) -> syn::Result<(Path, Punctuated<Expr, Token![,]>)> {
+        match func.clone() {
+            Expr::Call(syn::ExprCall { func, args, .. }) => {
+                if let Expr::Path(syn::ExprPath { path, .. }) = func.as_ref() {
+                    Ok((path.clone(), args.clone()))
+                } else {
+                    Err(Error::new(
+                        func.span(),
+                        "Expected valid tree-sitter rule at this point",
+                    ))
                 }
             }
-            fn parse_rule(path: &Path, punctuated: &Punctuated<Expr, Token![,]>) -> syn::Result<Option<RuleMacroDef>> {
-                let segments = path.segments;
-                if segments.len() > 1 {
-                    return Ok(None);
-                }
-                match &segments.first().unwrap().ident.to_string().as_str() {
-                    &"text" => Ok(Some(RuleMacroDef::Text(parse_name_value(&punctuated)?))),
-                    &"re" => Ok(Some(RuleMacroDef::Regex(parse_name_value(&punctuated)?))),
-                    &"prec" => Ok(Self::Precedence {}),
-                    &"prec_left" => Ok(None),
-                    &"prec_right" => Ok(None),
-                    &"prec_dynamic" => Ok(None),
-                    &"optional" => Ok(None),
-                    &"seq" => Ok(None),
-                    &"choice" => Ok(None),
-                    &"rule" => Ok(None),
-                    &"repeat" => Ok(None),
-                    &"repeat1" => Ok(None),
-                    &"alias" => Ok(None),
-                    &"immediate" => Ok(None),
-                    &"token" => Ok(None),
-                    &"field" => Ok(None),
-                    &_ => Ok(None),
-                }
-            }
-            fn parse_root(attr: &Attribute) -> syn::Result<Option<RuleMacroDef>> {
-                parse_rule(&attr.meta.path(), attr.meta)
-            }
-
-
-
-            fn parse_nested(attribute: &Attribute) {}
-            let item = ;
+            Expr::Path(path) => Ok((path.path.clone(), Punctuated::new())),
+            _ => Err(Error::new(func.span(), "Expected ")),
         }
-
-        fn parse_prec_args(attr: &Option<&Attribute>) -> syn::Result<Option<Option<Expr>>> {
-            attr.map(|a| -> syn::Result<Option<Expr>> {
-                match &a.meta {
-                    Meta::Path(_) => Ok(None),
-                    Meta::List(syn::MetaList { tokens, .. }) => {
-                        let expr: Expr = parse2(tokens.into_token_stream())?;
-                        if let Expr::Path(p) = &expr {
-                            Ok(Some(parse_quote!(#p.into())))
-                        } else {
-                            Ok(Some(expr))
-                        }
-                    }
-                    Meta::NameValue(syn::MetaNameValue { value: expr, .. }) => {
-                        if let Expr::Path(p) = expr {
-                            Ok(Some(parse_quote!(#p.into())))
-                        } else {
-                            Ok(Some(expr.to_owned()))
-                        }
-                    }
-                }
-            })
-            .transpose()
-        }
-
-        let prec_attr = attrs.iter().find(|attr| sitter_attr_matches(attr, "prec"));
-
-        let prec_param = parse_prec_args(&prec_attr)?;
-        if let Some(None) = &prec_param {
-            return Err(Error::new(
-                prec_attr.span(),
-                "The `prec` attribute requires a precedence value to be specified.",
-            ));
-        }
-        let prec_param = prec_param.flatten();
-
-        let prec_left_attr = attrs
-            .iter()
-            .find(|attr| sitter_attr_matches(attr, "prec_left"));
-
-        let prec_left_param: Option<Option<Expr>> = parse_prec_args(&prec_left_attr)?;
-
-        let prec_right_attr = attrs
-            .iter()
-            .find(|attr| sitter_attr_matches(attr, "prec_right"));
-
-        let prec_right_param: Option<Option<Expr>> = parse_prec_args(&prec_right_attr)?;
-
-        let prec_dynamic_attr = attrs
-            .iter()
-            .find(|attr| sitter_attr_matches(attr, "prec_dynamic"));
-
-        let prec_dynamic_param: Result<Option<LitInt>, Error> = match &prec_dynamic_attr {
-            None => Ok(None),
-            Some(attr) => Ok(Some(attr.parse_args::<LitInt>()?)),
+    }
+    fn parse_directional_prec(
+        punctuated: &Punctuated<Expr, Token![,]>,
+    ) -> syn::Result<(Option<Expr>, RuleMacroDef)> {
+        let value = if punctuated.len() > 1 {
+            Some(punctuated.first().unwrap())
+        } else {
+            None
         };
-        let prec_dynamic_param = prec_dynamic_param?;
+        let rule_macro_def = if punctuated.len() > 1 {
+            let rule_expr = if punctuated.len() > 1 {
+                Ok(&punctuated[1])
+            } else if punctuated.len() == 1 {
+                Ok(&punctuated[0])
+            } else {
+                Err(Error::new(
+                    punctuated.span(),
+                    "Expected 1 or 2 arguments at this point",
+                ))
+            }?;
+            let (path, args) = RuleMacroDef::parse_func_call(rule_expr)?;
+            RuleMacroDef::parse_rule(&path, &args)?.unwrap()
+        } else {
+            RuleMacroDef::Unit
+        };
+        Ok((value.cloned(), rule_macro_def))
+    }
 
-        if let (Some(left), Some(_right)) = (prec_left_attr, prec_right_attr) {
-            return Err(Error::new(
-                left.span(),
-                "only one of prec, prec_left, and prec_right can be specified",
-            ));
+    pub fn new(attrs: &[Attribute]) -> syn::Result<Option<Self>> {
+        for attr in attrs {
+            if let Meta::List(meta_list) = &attr.meta {
+                let expr_tuple: ExprTuple = parse2(meta_list.tokens.to_token_stream())?;
+                return RuleMacroDef::parse_rule(&meta_list.path, &expr_tuple.elems);
+            } else if let Meta::Path(path) = &attr.meta {
+                return RuleMacroDef::parse_rule(&path, &Punctuated::new());
+            }
         }
-
-        Ok(Self {
-            prec_param,
-            prec_left_param,
-            prec_right_param,
-            prec_dynamic_param,
-            rule,
-        })
+        Ok(None)
     }
 
     fn apply(&self, rule_def: Expr) -> syn::Result<Expr> {

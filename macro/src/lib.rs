@@ -143,7 +143,7 @@ pub fn derive_named_precedence(input: proc_macro::TokenStream) -> proc_macro::To
 pub fn derive_rule(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let input: DeriveInput = parse_macro_input!(input);
     fn _derive(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
-        let mut derive = RuleDerive::from_derive_input_known(input.clone())?;
+        let mut derive = RuleDerive::from(input.clone())?;
         let rule_def = expansion::rule_def::gen_rule_def(&mut derive)?;
         let ident = input.ident;
         let name = &derive
